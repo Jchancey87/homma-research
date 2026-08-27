@@ -2,6 +2,22 @@
 
 This file tracks major milestones, debugging struggles, architectural decisions, and key repository states/git commits.
 
+## [2026-08-26] Nightly Email Digest & Continuation Watchlist Chart Engine Upgrade
+
+### Summary
+* Overhauled nightly email digest job (`backend/jobs/daily_analysis_report.py`) & created dedicated `backend/services/digest_chart_service.py` module.
+* Powered by OpenRouter `google/gemini-2.5-flash` for high-speed, structured continuation screening, risk analysis, and deep fundamentals synthesis.
+* Workflow pipeline:
+  1. Top 10 Extended Hours Gainers sourced via `daily_gainers` ordered by `COALESCE(extended_change_pct, gap_pct, 0) DESC`.
+  2. AI Continuation Analysis evaluates top 10 to select & rank Top 5 continuation candidates (persisted to `continuation_picks`).
+  3. Key Technical Levels calculation for each top pick: HOD Breakout, Pre-Market High, VWAP, Support S1, Stop Loss Invalidation, ATR (14), plus structured alert trigger recommendations.
+  4. Multi-panel dark theme candlestick chart generation with 9/21 EMA ribbon, VWAP, volume SMA 20, RVOL, ATR-14, and horizontal level lines with price labels (saved to `storage/charts/`).
+  5. Deep technical & fundamental analysis performed on top 5 continuation picks (FMP + Schwab fallback).
+  6. Auto-sync top picks & key levels into Postgres `watchlist` table under group `Continuation - YYYY-MM-DD`.
+  7. Rich HTML email with styled tables, alert setups, and inline CID-embedded chart images (`<img src="cid:chart_{ticker}">`).
+* Added CLI tool `backend/scripts/generate_nightly_digest.py` with flags `--date`, `--dry-run`, `--ticker`, `--email`, `--no-save-watchlist`.
+* Unit tests in `backend/tests/test_digest_charts.py` passing 100%.
+
 ## [2026-08-21] MTF S/R Momentum Scanner Overhaul & Warrior Low-Float Filtering
 
 ### Summary

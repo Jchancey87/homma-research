@@ -64,12 +64,17 @@ async def lifespan(app: FastAPI):
     log.info("[startup] Starting WebSocket alert streamer…")
     try:
         from .websocket_alerts import start_redis_subscriber
-        import asyncio
-        asyncio.create_task(start_redis_subscriber())
+        await start_redis_subscriber()
     except Exception as e:
         log.error(f"[startup] Failed to start WebSocket alert streamer: {e}")
     log.info("[startup] FastAPI app ready on port 5000")
     yield
+    log.info("[shutdown] Stopping WebSocket alert streamer…")
+    try:
+        from .websocket_alerts import stop_redis_subscriber
+        await stop_redis_subscriber()
+    except Exception as e:
+        log.error(f"[shutdown] Failed to stop WebSocket alert streamer: {e}")
     log.info("[shutdown] Stopping APScheduler…")
     stop_scheduler()
     log.info("[shutdown] Closing asyncpg pool…")

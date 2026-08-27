@@ -4,7 +4,7 @@ import asyncio
 import logging
 import json
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import pytz
 import redis
 import asyncpg
@@ -732,7 +732,7 @@ class SchwabStreamer:
                 "alert_type": alert_type
             })
 
-            now = datetime.utcnow()
+            now = datetime.now(timezone.utc)
             bar_state = self.bars_1m.get(symbol)
             open_price_ref = bar_state['open'] if bar_state and bar_state.get('open') else 0.0
             daily_pct = ((last_price - open_price_ref) / open_price_ref * 100.0) if open_price_ref > 0 else 0.0
@@ -1045,7 +1045,7 @@ class SchwabStreamer:
                             asyncio.create_task(self.save_halt_to_db(symbol))
                             logger.info(f"⏸️ VOLATILITY HALT DETECTED: {symbol}")
                             
-                            now_dt = datetime.utcnow()
+                            now_dt = datetime.now(timezone.utc)
                             lp = self.last_known_price.get(symbol, 0.0)
                             vol = self.last_known_volume.get(symbol, 0)
                             fund = self.fundamentals_cache.get(symbol, {})
@@ -1081,7 +1081,7 @@ class SchwabStreamer:
                             resume_price = self.last_known_price.get(symbol, 0.0)
                             asyncio.create_task(self.schedule_halt_resume_momentum_check(symbol, resume_price))
                             
-                            now_dt = datetime.utcnow()
+                            now_dt = datetime.now(timezone.utc)
                             lp = self.last_known_price.get(symbol, 0.0)
                             vol = self.last_known_volume.get(symbol, 0)
                             fund = self.fundamentals_cache.get(symbol, {})

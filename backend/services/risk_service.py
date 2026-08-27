@@ -7,7 +7,7 @@ Aggregates signals from:
   - finviz: short float confirmation
 """
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 log = logging.getLogger(__name__)
 
@@ -69,11 +69,17 @@ def _get_reverse_splits(ticker: str) -> list[dict]:
         else:
             return []
 
-        cutoff = datetime.utcnow() - timedelta(days=3 * 365)
+        cutoff = datetime.now(timezone.utc) - timedelta(days=3 * 365)
+        # Handle both tz-aware and naive indices from yfinance
+        idx = actions.index
+        if idx.tz is None:
+            cutoff_comp = cutoff.replace(tzinfo=None)
+        else:
+            cutoff_comp = cutoff
         reverse = actions[
             (actions[split_col] > 0) &
             (actions[split_col] < 1.0) &
-            (actions.index >= cutoff)
+            (actions.index >= cutoff_comp)
         ]
         results = []
         for date, row in reverse.iterrows():
@@ -146,11 +152,13 @@ def _get_insider_activity(ticker: str) -> dict:
         if df is None or df.empty:
             return {'net_shares': None, 'transactions': [], '_source': 'yfinance_fallback'}
 
-        cutoff   = datetime.utcnow() - timedelta(days=90)
+        cutoff = datetime.now(timezone.utc) - timedelta(days=90)
         date_col = 'Start Date' if 'Start Date' in df.columns else df.columns[0]
-        df[date_col] = df[date_col].apply(
-            lambda x: x if isinstance(x, datetime) else datetime.strptime(str(x)[:10], '%Y-%m-%d')
-        )
+        def _parse_dt(x):
+            if isinstance(x, datetime):
+                return x if x.tzinfo is not None else x.replace(tzinfo=timezone.utc)
+            return datetime.strptime(str(x)[:10], '%Y-%m-%d').replace(tzinfo=timezone.utc)
+        df[date_col] = df[date_col].apply(_parse_dt)
         recent = df[df[date_col] >= cutoff]
 
         transactions = []

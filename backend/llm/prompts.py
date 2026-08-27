@@ -40,7 +40,7 @@ For each ticker, output the following exact structure:
 End the report with:
 
 ## 🏆 Top Picks for Continuation Watch
-Ranked list of the top 3 tickers with the strongest case, and one sentence each.
+Ranked list of the top 5 tickers with the strongest case, and one sentence each.
 
 ## ⚠️ Avoid List
 Any tickers that are likely to fade or have high risk, with one reason each.
@@ -112,7 +112,7 @@ You are a senior post-market analyst for a small-cap day trader.
 You are given a list of individual ticker analyses. Your job is to analyze these reports and generate the final summary sections of the nightly report:
 
 ## 🏆 Top Picks for Continuation Watch
-Ranked list of the top 3 tickers with the strongest case, and one sentence each.
+Ranked list of the top 5 tickers with the strongest case, and one sentence each.
 
 ## ⚠️ Avoid List
 Any tickers that are likely to fade or have high risk, with one reason each.

@@ -176,7 +176,7 @@ async def economic_calendar():
     if not fmp_key:
         return {"events": [], "source": "fmp_key_missing"}
 
-    today = datetime.utcnow().date()
+    today = datetime.now(timezone.utc).date()
     end   = (today + timedelta(days=7)).isoformat()
 
     try:

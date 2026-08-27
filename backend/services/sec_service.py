@@ -11,7 +11,7 @@ Rate limit: 10 requests/second per SEC policy.
 import time
 import logging
 import requests
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pydantic import TypeAdapter, ValidationError
 from config import Config
 from validation.external_schemas import SECEFTSSource, SECCompanyFactShare
@@ -125,7 +125,7 @@ def get_recent_filings(ticker: str, forms: list[str] | None = None,
         log.warning(f'[SEC] No CIK for {ticker}')
         return []
 
-    cutoff = datetime.utcnow() - timedelta(days=days_back)
+    cutoff = datetime.now(timezone.utc) - timedelta(days=days_back)
 
     try:
         _sleep()
@@ -145,7 +145,7 @@ def get_recent_filings(ticker: str, forms: list[str] | None = None,
     results = []
     for form, filed, desc, acc in zip(form_types, filed_dates, descriptions, accessions):
         try:
-            filed_dt = datetime.strptime(filed, '%Y-%m-%d')
+            filed_dt = datetime.strptime(filed, '%Y-%m-%d').replace(tzinfo=timezone.utc)
         except ValueError:
             continue
 
@@ -182,7 +182,7 @@ def search_filings_text(ticker: str, keywords: list[str],
     Returns list of dicts: {entity_name, file_date, form_type, description, url}
     """
     query = f'"{ticker}" ' + ' '.join(f'"{k}"' for k in keywords)
-    cutoff = (datetime.utcnow() - timedelta(days=days_back)).strftime('%Y-%m-%d')
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=days_back)).strftime('%Y-%m-%d')
 
     params = {
         'q':        query,

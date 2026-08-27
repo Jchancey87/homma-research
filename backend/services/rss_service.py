@@ -130,13 +130,33 @@ def parse_xml_feed(xml_content: bytes) -> list[dict]:
             # Maybe Atom feed
             ns = {'atom': 'http://www.w3.org/2005/Atom'}
             # Handle with or without namespace
-            entries = root.findall(".//atom:entry", ns) or root.findall(".//entry")
+            entries = root.findall(".//atom:entry", ns)
+            if not entries:
+                entries = root.findall(".//entry")
             for entry in entries:
-                title_el = entry.find("atom:title", ns) or entry.find("title")
-                link_el = entry.find("atom:link", ns) or entry.find("link")
-                summary_el = entry.find("atom:summary", ns) or entry.find("summary") or entry.find("atom:content", ns) or entry.find("content")
-                id_el = entry.find("atom:id", ns) or entry.find("id")
-                published_el = entry.find("atom:published", ns) or entry.find("published") or entry.find("atom:updated", ns) or entry.find("updated")
+                title_el = entry.find("atom:title", ns)
+                if title_el is None:
+                    title_el = entry.find("title")
+                link_el = entry.find("atom:link", ns)
+                if link_el is None:
+                    link_el = entry.find("link")
+                summary_el = entry.find("atom:summary", ns)
+                if summary_el is None:
+                    summary_el = entry.find("summary")
+                if summary_el is None:
+                    summary_el = entry.find("atom:content", ns)
+                if summary_el is None:
+                    summary_el = entry.find("content")
+                id_el = entry.find("atom:id", ns)
+                if id_el is None:
+                    id_el = entry.find("id")
+                published_el = entry.find("atom:published", ns)
+                if published_el is None:
+                    published_el = entry.find("published")
+                if published_el is None:
+                    published_el = entry.find("atom:updated", ns)
+                if published_el is None:
+                    published_el = entry.find("updated")
                 
                 title = title_el.text if title_el is not None else ""
                 

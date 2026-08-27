@@ -88,7 +88,6 @@ async def redis_subscriber():
         logger.error(f"Redis subscriber error: {e}")
 
 
-@router.on_event("startup")
 async def start_redis_subscriber():
     """Start Redis subscriber on FastAPI startup."""
     global redis_subscriber_task
@@ -96,7 +95,6 @@ async def start_redis_subscriber():
     logger.info("WebSocket alert streaming enabled")
 
 
-@router.on_event("shutdown")
 async def stop_redis_subscriber():
     """Stop Redis subscriber on FastAPI shutdown."""
     global redis_subscriber_task

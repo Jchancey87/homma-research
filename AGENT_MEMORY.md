@@ -10,10 +10,14 @@
 
 ## 👤 Session
 * **Status:** Complete.
-* **MTF S/R Momentum Scanner Upgrade:**
-  - Enhanced `mtf_sr_service.py` to calculate enriched metrics (RVOL, float category, % gain, distance to S/R, volume, VWAP, sparklines, breakout status).
-  - Added Warrior momentum filtering ($1–$20 price, RVOL ≥ 5.0x, float < 20M) in scanner engine, API endpoint (`/api/market/mtf-scanner`), and streaming loop.
-  - Overhauled `MTFScannerWidget.tsx` with high-density pro UI: presets (Warrior Low-Float, High Conviction, Confluence, Nano Float), filter bar (price/rvol/float/score), table/grid views, S/R proximity meters, score breakdowns, signal badges, and direct chart/watchlist integration.
+* **Nightly Email Digest & Continuation Watchlist Charts:**
+  - LLM Engine: OpenRouter `google/gemini-2.5-flash` for fast, structured multi-pass continuation & deep technical/fundamental evaluation.
+  - Review Top 10 gainers of the extended hours session (ordered by extended_change_pct/gap_pct).
+  - AI Continuation Analysis evaluating top 10 to select & rank Top 5 continuation candidates (saved to `continuation_picks`).
+  - Calculate key technical levels for next-day level alerts (Breakout/HOD, PM High, VWAP, Support S1/S2, Resistance R1/R2, Invalidation/Stop, ATR-14).
+  - Standalone and embedded Python candlestick chart generator (`services/digest_chart_service.py`) plotting OHLCV + EMA ribbon + VWAP + horizontal key level lines with price labels.
+  - Enhanced Nightly Email Digest with HTML formatting, key levels alert matrix, and inline CID-embedded chart images.
+  - CLI script support (`--dry-run`, `--ticker`, `--save-watchlist`, `--date`) for on-demand printing and automated watchlist population.
 
 ### 1. Codebase Architecture Refactoring (Chunks 1–5 Completed)
 - **Chunk 1 (Alert Engine)**: Decoupled alert detection into pure, stateless `backend/services/alert_detection_service.py` (ADR-0001). `stream_client.py` handles downstream DB/Redis/Telegram side-effects.
@@ -37,7 +41,7 @@
 * **US/Eastern tz:** `from validation import EASTERN_TZ` — `pytz.timezone("America/New_York")` singleton. Replaces raw `pytz.timezone(...)` constructors everywhere.
 
 ### 5. Testing & DevOps
-* **Venv Testing:** Execute backend tests using `/opt/trading-journal/backend/venv/bin/pytest`.
-* **Async tests:** Run with `-p no:anyio` for clean asyncio loops.
-* **Test surface:** 277 passing, 0 regressions. Next.js build: `npm run build` green (0 errors).
+* **AsyncPG Forward Returns (Alerts Analytics):** `_forward_returns_for_alerts` in `services/alerts_analytics.py` executes sequentially across the single connection to prevent asyncpg `InterfaceError` concurrent operation failures.
+* **Timezone Modernization:** All legacy `datetime.utcnow()` calls replaced with `datetime.now(timezone.utc)` across routers and services.
+* **Lifespan Management:** Redis WebSocket subscriber starts and stops cleanly in `main.py` lifespan; removed deprecated `@router.on_event` decorators.
 

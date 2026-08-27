@@ -198,19 +198,16 @@ async def _forward_returns_for_alerts(
     db: asyncpg.Connection, rows: list
 ) -> dict:
     """Fan out candle fetches and return {alert_id: {fwd_*, mfe, mae}}."""
-    import asyncio
-
-    fwd_results = await asyncio.gather(*[
-        _fetch_alert_forward_returns(
+    fwd_by_id = {}
+    for r in rows:
+        fwd_by_id[r["id"]] = await _fetch_alert_forward_returns(
             db,
             r["id"],
             r["symbol"],
             r["alert_time"],
             float(r["trigger_price"] or 0),
         )
-        for r in rows
-    ])
-    return {rows[i]["id"]: fwd_results[i] for i in range(len(rows))}
+    return fwd_by_id
 
 
 async def _fetch_alert_forward_returns(

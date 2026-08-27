@@ -8,7 +8,7 @@ Aggregates signals from:
 """
 import logging
 import pandas as pd
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from config import Config
 from database import get_connection
 
@@ -61,7 +61,7 @@ def _get_daily_ohlcv(ticker: str, days: int = 252) -> pd.DataFrame:
 
     # Try Schwab facade first
     try:
-        end   = datetime.utcnow()
+        end   = datetime.now(timezone.utc)
         start = end - timedelta(days=days + 30)
         bars  = get_daily_bars(
             ticker,
@@ -82,7 +82,7 @@ def _get_daily_ohlcv(ticker: str, days: int = 252) -> pd.DataFrame:
     # Fallback to yfinance
     try:
         import yfinance as yf
-        end   = datetime.utcnow()
+        end   = datetime.now(timezone.utc)
         start = end - timedelta(days=days + 30)
         df = yf.download(ticker, start=start.strftime('%Y-%m-%d'),
                          end=end.strftime('%Y-%m-%d'), interval='1d',
@@ -215,7 +215,7 @@ def _get_relative_strength(ticker: str, benchmark: str = 'SPY') -> dict:
     """
     try:
         import yfinance as yf
-        end   = datetime.utcnow()
+        end   = datetime.now(timezone.utc)
         start = end - timedelta(days=90)
 
         data = yf.download(

@@ -20,9 +20,9 @@ FastAPI config (matches the production deploy target 192.168.0.201).
 import os
 from dotenv import load_dotenv
 
-load_dotenv()
-
 _BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+load_dotenv(os.path.join(_BASE_DIR, ".env"))
+load_dotenv()
 
 
 def _normpath_relative_to(base: str, p: str) -> str:
@@ -87,12 +87,12 @@ class Settings:
     # LLM (OpenRouter / DeepSeek)
     llm_base_url: str = os.getenv("LLM_BASE_URL", "https://openrouter.ai/api/v1")
     llm_api_key: str = os.getenv("LLM_API_KEY", "")
-    llm_model: str = os.getenv("LLM_MODEL", "deepseek/deepseek-v4-flash")
+    llm_model: str = os.getenv("LLM_MODEL", "google/gemini-2.5-flash")
 
     # LLM (OpenRouter / Deep Research)
     deep_llm_base_url: str = os.getenv("DEEP_LLM_BASE_URL", "https://openrouter.ai/api/v1")
     deep_llm_api_key: str = os.getenv("DEEP_LLM_API_KEY", os.getenv("DEEP_LLM_KEY", ""))
-    deep_llm_model: str = os.getenv("DEEP_LLM_MODEL", "deepseek/deepseek-v4-flash")
+    deep_llm_model: str = os.getenv("DEEP_LLM_MODEL", "google/gemini-2.5-flash")
 
     # Vision (Gemini / OpenAI-compatible)
     vision_base_url: str = os.getenv("VISION_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/")

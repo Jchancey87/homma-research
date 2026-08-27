@@ -3,7 +3,7 @@ fastapi_app/routers/analysis.py
 FastAPI port of routes/analysis.py
 """
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Query
@@ -46,7 +46,7 @@ async def _create_job(conn: asyncpg.Connection, job_id: str, jtype: str, input_r
     )
 
 async def _cache_read(conn: asyncpg.Connection, ticker: str, d: Optional[str], report_type: str) -> Optional[dict]:
-    now = datetime.utcnow()
+    now = datetime.now(timezone.utc)
     date_str = d if d else None
     if date_str:
         sql = """
@@ -180,7 +180,7 @@ async def retry_job(job_id: str, request: Request, conn: asyncpg.Connection = De
 
     await conn.execute(
         "UPDATE llm_jobs SET status='pending', output=NULL, updated_at=$1 WHERE id=$2",
-        datetime.utcnow(), job_id
+        datetime.now(timezone.utc), job_id
     )
 
     base_url = str(request.base_url).rstrip('/')
