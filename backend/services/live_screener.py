@@ -174,19 +174,43 @@ def refresh_cache(force: bool = False) -> dict:
         candidate_syms = [c.get('symbol') for c in raw_candidates if c.get('symbol')]
         fundamentals = _enrich_fundamentals(candidate_syms)
 
+        # Batch-fetch authoritative quotes from Schwab to reconcile split-adjusted prices
+        all_quotes = {}
+        try:
+            from services.schwab_client import get_quotes
+            for i in range(0, len(candidate_syms), 50):
+                chunk = candidate_syms[i:i+50]
+                try:
+                    quotes = get_quotes(chunk)
+                    if quotes:
+                        all_quotes.update(quotes)
+                except Exception as q_err:
+                    log.debug(f"[Screener] Schwab get_quotes chunk failed: {q_err}")
+        except Exception as e:
+            log.warning(f"[Screener] Schwab batch quotes fetch failed: {e}")
+
         gainers = []
         for c in raw_candidates:
             sym = c.get('symbol')
             if not sym:
                 continue
 
-            last_p = c.get('last_price') or c.get('lastPrice') or c.get('price') or c.get('last')
+            q_entry = all_quotes.get(sym, {})
+            q_data = q_entry.get('quote', {}) if isinstance(q_entry, dict) else {}
+
+            last_p = q_data.get('lastPrice') or c.get('last_price') or c.get('lastPrice') or c.get('price') or c.get('last')
             if last_p is None:
                 continue
             last_p = float(last_p)
 
+            prev_close = q_data.get('closePrice')
             gap = None
-            if c.get('gap_pct') is not None:
+            if prev_close is not None and float(prev_close) > 0:
+                gap = ((last_p - float(prev_close)) / float(prev_close)) * 100.0
+            elif q_data.get('netPercentChange') is not None:
+                val = float(q_data['netPercentChange'])
+                gap = val * 100.0 if abs(val) < 5.0 else val
+            elif c.get('gap_pct') is not None:
                 gap = float(c['gap_pct'])
             elif c.get('netPercentChange') is not None:
                 val = float(c['netPercentChange'])
@@ -207,12 +231,23 @@ def refresh_cache(force: bool = False) -> dict:
             if last_p < MIN_PRICE or last_p > MAX_PRICE or gap < MIN_GAP_PCT:
                 continue
 
-            volume = int(c.get('totalVolume') or c.get('volume') or 100000)
+            volume = int(q_data.get('totalVolume') or c.get('totalVolume') or c.get('volume') or 100000)
 
-            if c.get('netChange') is not None:
-                prev_close = last_p - float(c['netChange'])
+            if prev_close is None or float(prev_close) <= 0:
+                if c.get('netChange') is not None:
+                    prev_close = last_p - float(c['netChange'])
+                else:
+                    prev_close = last_p / (1 + gap / 100) if (1 + gap / 100) > 0 else last_p
             else:
-                prev_close = last_p / (1 + gap / 100) if (1 + gap / 100) > 0 else last_p
+                prev_close = float(prev_close)
+
+            high_p = float(q_data.get('highPrice') or last_p)
+            low_p = float(q_data.get('lowPrice') or last_p)
+            open_p = float(q_data.get('openPrice') or last_p)
+            bid_p = float(q_data.get('bidPrice') or (last_p - 0.01))
+            ask_p = float(q_data.get('askPrice') or (last_p + 0.01))
+            spread_pct = round(((ask_p - bid_p) / bid_p) * 100, 2) if (ask_p and bid_p and bid_p > 0) else 0.2
+            is_hod = (last_p >= (high_p * 0.995)) if (last_p and high_p and high_p > 0) else True
 
             fund = fundamentals.get(sym, {})
             co_name = fund.get('company_name') or c.get('description') or c.get('company_name') or sym
@@ -228,9 +263,9 @@ def refresh_cache(force: bool = False) -> dict:
                 'company_name': co_name,
                 'gap_pct': round(gap, 2),
                 'last_price': round(last_p, 2),
-                'high_price': round(last_p, 2),
-                'low_price': round(last_p, 2),
-                'open_price': round(last_p, 2),
+                'high_price': round(high_p, 2),
+                'low_price': round(low_p, 2),
+                'open_price': round(open_p, 2),
                 'prev_close': round(prev_close, 2),
                 'volume': volume,
                 'rvol_15m': rvol_val if rvol_val is not None else 1.0,
@@ -240,10 +275,10 @@ def refresh_cache(force: bool = False) -> dict:
                 'float_shares': fl_shares,
                 'market_cap': mkt_cap,
                 'sector': sec,
-                'ask': round(last_p + 0.01, 2),
-                'bid': round(last_p - 0.01, 2),
-                'spread_pct': 0.2,
-                'is_hod': True,
+                'ask': round(ask_p, 2),
+                'bid': round(bid_p, 2),
+                'spread_pct': spread_pct,
+                'is_hod': is_hod,
                 'in_watchlist': False,
                 'news_headline': c.get('news_headline'),
                 'news_fresh': c.get('news_fresh'),

@@ -10,6 +10,8 @@
 
 ## 👤 Session
 * **Status:** Complete.
+* **MTF S/R Level Matrix Redesign:** Redesigned `MTFScannerWidget.tsx` into a high-density Level Matrix execution table with single-row controls (presets, search, filter drawer, audio toggle), immediate support/resistance target prices, breakout/status badges, confluence score dials, and direct alert links.
+* **Live Screener Quote Reconciliation:** `live_screener.py` batch-reconciles candidate quotes against Schwab `get_quotes` prior to ranking, filtering out unadjusted reverse stock split distortions.
 * **Nightly Email Digest & Continuation Watchlist Charts:**
   - LLM Engine: OpenRouter `google/gemini-2.5-flash` for fast, structured multi-pass continuation & deep technical/fundamental evaluation.
   - Review Top 10 gainers of the extended hours session (ordered by extended_change_pct/gap_pct).

@@ -110,6 +110,20 @@ def test_schwab_movers_field_mapping(monkeypatch):
     monkeypatch.setattr(live_screener, '_enrich_fundamentals', lambda syms: {
         'SXTC': {'company_name': 'CHINA SXT PHARMACEUT A', 'float_shares': 2500000.0, 'sector': 'Healthcare'}
     })
+    import services.schwab_client
+    monkeypatch.setattr(services.schwab_client, 'get_quotes', lambda syms: {
+        'SXTC': {
+            'quote': {
+                'lastPrice': 5.25,
+                'closePrice': 4.00,
+                'openPrice': 4.50,
+                'highPrice': 5.50,
+                'lowPrice': 4.20,
+                'netPercentChange': 31.25,
+                'totalVolume': 2500000,
+            }
+        }
+    })
 
     res = live_screener.refresh_cache(force=True)
     gainers = res.get('gainers', [])
