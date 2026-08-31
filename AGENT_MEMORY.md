@@ -11,6 +11,7 @@
 ## 👤 Session
 * **Status:** Complete.
 * **MTF S/R Level Matrix Redesign:** Redesigned `MTFScannerWidget.tsx` into a high-density Level Matrix execution table with single-row controls (presets, search, filter drawer, audio toggle), immediate support/resistance target prices, breakout/status badges, confluence score dials, and direct alert links.
+* **RVOL 10-Day Volume Calculation Fix:** Corrected Schwab volume field mapping (`avg10DaysVolume` instead of missing `vol10DayAverage`), normalized time-of-day cumulative volume curve against 10-day volume baseline, and capped display RVOL at 99.9x.
 * **Live Screener Quote Reconciliation:** `live_screener.py` batch-reconciles candidate quotes against Schwab `get_quotes` prior to ranking, filtering out unadjusted reverse stock split distortions.
 * **Nightly Email Digest & Continuation Watchlist Charts:**
   - LLM Engine: OpenRouter `google/gemini-2.5-flash` for fast, structured multi-pass continuation & deep technical/fundamental evaluation.
