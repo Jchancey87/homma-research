@@ -160,7 +160,12 @@ def evaluate_alerts(
 
     # Calculate RVOL
     cum_frac = get_cumulative_volume_fraction(now_et)
-    vol_baseline = max(fund.get('vol_10d_avg', 0) * cum_frac, 5000)
+    vol_10d = fund.get('vol_10d_avg') or fund.get('vol_3m_avg') or 0
+    if vol_10d > 0:
+        vol_baseline = max(vol_10d * cum_frac, 10000)
+    else:
+        shares = fund.get('shares_outstanding', 0)
+        vol_baseline = max((shares * 0.05 if shares > 0 else 500000) * cum_frac, 10000)
     rvol = min(total_volume / vol_baseline, 99.9)
 
     # Gap calculation

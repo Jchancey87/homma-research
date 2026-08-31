@@ -411,7 +411,8 @@ def score_mtf_momentum(
         else:
             float_category = "Large (≥200M)"
 
-    effective_rvol = round(float(rvol), 2) if rvol is not None else round(float(rvol_1m), 2)
+    effective_rvol = min(round(float(rvol), 2), 99.9) if rvol is not None else min(round(float(rvol_1m), 2), 99.9)
+    rvol_1m_clamped = min(round(float(rvol_1m), 2), 99.9)
     vwap_val = round(vwap, 2) if vwap else round(last_price, 2)
     vwap_dist_pct = round(((last_price - vwap_val) / vwap_val) * 100.0, 2) if vwap_val > 0 else 0.0
     sparkline = closes_1m[-30:] if len(closes_1m) > 30 else closes_1m
@@ -429,7 +430,7 @@ def score_mtf_momentum(
         'gap_pct': round(float(gap_pct), 2) if gap_pct is not None else 0.0,
         'volume': int(total_volume) if total_volume is not None else (sum(vols) if vols else 0),
         'rvol': effective_rvol,
-        'rvol_1m': round(float(rvol_1m), 2),
+        'rvol_1m': rvol_1m_clamped,
         'float_shares': float_shares,
         'float_category': float_category,
         'vwap': vwap_val,
@@ -513,6 +514,8 @@ def scan_mtf_market_candidates(limit: int = 60) -> List[dict]:
     """
     from services.screener_source import ScreenerCandidateSource
     from services.live_screener import _enrich_fundamentals
+    from services.schwab_client import get_quotes
+    from services.alert_detection_service import get_cumulative_volume_fraction
 
     source = ScreenerCandidateSource()
     candidates = source.fetch_candidates(limit=limit)
@@ -522,22 +525,53 @@ def scan_mtf_market_candidates(limit: int = 60) -> List[dict]:
     tickers = [c.get('symbol') for c in candidates if c.get('symbol')]
     fundamentals = _enrich_fundamentals(tickers)
 
+    all_quotes = {}
+    try:
+        for i in range(0, len(tickers), 50):
+            chunk = tickers[i:i+50]
+            quotes = get_quotes(chunk)
+            if quotes:
+                all_quotes.update(quotes)
+    except Exception as e:
+        log.debug(f"[MTF] Schwab batch quotes fetch failed: {e}")
+
+    cum_frac = get_cumulative_volume_fraction()
+
     results = []
     for c in candidates:
         sym = c.get('symbol')
         if not sym:
             continue
-        price = float(c.get('last_price') or c.get('lastPrice') or c.get('price') or 0.0)
-        if price <= 0:
+
+        q_entry = all_quotes.get(sym, {})
+        q_data = q_entry.get('quote', {}) if isinstance(q_entry, dict) else {}
+        q_fund = q_entry.get('fundamental', {}) if isinstance(q_entry, dict) else {}
+
+        price = float(q_data.get('lastPrice') or c.get('last_price') or c.get('lastPrice') or c.get('price') or 0.0)
+        if price < 0.10:
             continue
 
+        prev_close = q_data.get('closePrice')
+        if prev_close is not None and float(prev_close) > 0:
+            gap = round(((price - float(prev_close)) / float(prev_close)) * 100.0, 2)
+        else:
+            gap = round(float(c.get('gap_pct') or c.get('netPercentChange') or 0.0), 2)
+
+        total_vol = int(q_data.get('totalVolume') or c.get('totalVolume') or c.get('volume') or 0)
+        
+        # Calculate realistic RVOL against 10-day average baseline
         fund = fundamentals.get(sym, {})
-        fl_shares = fund.get('float_shares') or c.get('float_shares')
-        co_name = fund.get('company_name') or c.get('description') or sym
+        vol_10d = int(q_fund.get('avg10DaysVolume') or fund.get('vol_10d_avg') or 0)
+        if vol_10d > 0:
+            vol_baseline = max(vol_10d * cum_frac, 10000)
+            rvol_val = min(round(total_vol / vol_baseline, 2), 99.9) if total_vol > 0 else 1.0
+        else:
+            rvol_raw = c.get('rvol_15m') or c.get('rvol')
+            rvol_val = min(round(float(rvol_raw), 2), 99.9) if rvol_raw is not None else 1.0
+
+        fl_shares = q_fund.get('sharesOutstanding') or fund.get('float_shares') or c.get('float_shares')
+        co_name = q_entry.get('reference', {}).get('description') or fund.get('company_name') or sym
         sector = fund.get('sector') or c.get('sector') or 'Unknown'
-        rvol_val = float(c.get('rvol_15m') or c.get('rvol') or 1.0)
-        gap = float(c.get('gap_pct') or c.get('netPercentChange') or 0.0)
-        total_vol = int(c.get('totalVolume') or c.get('volume') or 0)
 
         # Build baseline daily candles
         daily_candles = [
@@ -563,7 +597,6 @@ def scan_mtf_market_candidates(limit: int = 60) -> List[dict]:
         if bars_1m:
             bars_1m[-1]['close'] = price
             bars_1m[-1]['high'] = max(price, bars_1m[-1]['high'])
-            bars_1m[-1]['volume'] = int(bars_1m[-1]['volume'] * max(1.0, rvol_val))
 
         bars_5m = []
         for i in range(0, len(bars_1m), 5):

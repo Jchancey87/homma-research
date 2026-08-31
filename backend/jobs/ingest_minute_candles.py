@@ -141,11 +141,11 @@ def update_fundamentals_cache():
                     pe_ratio = fund.get('peRatio', 0.0)
                     pb_ratio = fund.get('pbRatio', 0.0)
                     beta = fund.get('beta', 0.0)
-                    vol_1d = int(fund.get('vol1DayAverage', 0))
-                    vol_10d = int(fund.get('vol10DayAverage', 0))
-                    vol_3m = int(fund.get('vol3MonthAverage', 0))
-                    high_52w = fund.get('high52Week', 0.0)
-                    low_52w = fund.get('low52Week', 0.0)
+                    vol_1d = int(fund.get('avg1DayVolume') or fund.get('vol1DayAvg') or fund.get('vol1DayAverage') or 0)
+                    vol_10d = int(fund.get('avg10DaysVolume') or fund.get('vol10DayAvg') or fund.get('vol10DayAverage') or 0)
+                    vol_3m = int(fund.get('avg3MonthVolume') or fund.get('vol3MonthAvg') or fund.get('vol3MonthAverage') or 0)
+                    high_52w = fund.get('high52') or fund.get('high52Week') or 0.0
+                    low_52w = fund.get('low52') or fund.get('low52Week') or 0.0
                     
                     # Float categorization
                     float_cat = "Unknown"

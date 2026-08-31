@@ -352,11 +352,11 @@ class SchwabStreamer:
                                 pe_ratio = fund.get('peRatio', 0.0)
                                 pb_ratio = fund.get('pbRatio', 0.0)
                                 beta = fund.get('beta', 0.0)
-                                vol_1d = int(fund.get('vol1DayAverage', 0))
-                                vol_10d = int(fund.get('vol10DayAverage', 0))
-                                vol_3m = int(fund.get('vol3MonthAverage', 0))
-                                high_52w = fund.get('high52Week', 0.0)
-                                low_52w = fund.get('low52Week', 0.0)
+                                vol_1d = int(fund.get('avg1DayVolume') or fund.get('vol1DayAvg') or fund.get('vol1DayAverage') or 0)
+                                vol_10d = int(fund.get('avg10DaysVolume') or fund.get('vol10DayAvg') or fund.get('vol10DayAverage') or 0)
+                                vol_3m = int(fund.get('avg3MonthVolume') or fund.get('vol3MonthAvg') or fund.get('vol3MonthAverage') or 0)
+                                high_52w = fund.get('high52') or fund.get('high52Week') or 0.0
+                                low_52w = fund.get('low52') or fund.get('low52Week') or 0.0
                                 
                                 float_cat = "Unknown"
                                 if shares_out:
@@ -1281,9 +1281,16 @@ class SchwabStreamer:
                     sr_levels = self.mtf_sr_cache[symbol]
                     float_sh = fund.get('shares_outstanding')
                     total_vol = self.last_known_volume.get(symbol, sum(c.get('volume', 0) for c in bars_1m))
-                    vol_10d = fund.get('vol_10d_avg', 1)
-                    vol_baseline = (vol_10d / 390.0) if vol_10d > 0 else 1.0
-                    rvol_val = round(total_vol / (vol_baseline * 390.0), 2) if (vol_baseline > 0 and total_vol > 0) else 1.0
+                    vol_10d = int(fund.get('vol_10d_avg') or fund.get('vol_3m_avg') or 0)
+                    now_et = datetime.now(pytz.timezone('America/New_York'))
+                    cum_frac = self._get_cumulative_volume_fraction(now_et)
+                    if vol_10d > 0:
+                        vol_baseline = max(vol_10d * cum_frac, 10000)
+                        rvol_val = round(min(total_vol / vol_baseline, 99.9), 2)
+                    else:
+                        shares = fund.get('shares_outstanding') or 0
+                        vol_baseline = max((shares * 0.05 if shares > 0 else 500000) * cum_frac, 10000)
+                        rvol_val = round(min(total_vol / vol_baseline, 99.9), 2) if total_vol > 0 else 1.0
                     y_close = fund.get('yesterday_close', 0.0)
                     gap_val = round(((lp - y_close) / y_close) * 100.0, 2) if y_close > 0 else 0.0
 
