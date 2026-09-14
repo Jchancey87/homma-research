@@ -123,13 +123,13 @@ async def test_trigger_near_hod_radar():
         'low': 9.90,
         'close': 10.55,
         'start_volume': 1000,
-        'last_volume': 10000,
+        'last_volume': 20000,
     }
 
     await streamer.evaluate_and_fire_alert(
         symbol='AAPL',
         last_price=10.55,
-        total_volume=10000,
+        total_volume=20000,
         high_price=10.55,
         low_price=9.90,
         open_price=10.00

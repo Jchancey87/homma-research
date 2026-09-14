@@ -11,8 +11,8 @@ This platform automates the process of identifying, analyzing, and journaling ma
 - **Backend**: Python 3.12, FastAPI (Asynchronous lifespan), PostgreSQL (TimescaleDB), Celery, Redis
 - **Frontend**: Next.js 14 (App Router), Tailwind CSS, [Lightweight Charts](https://tradingview.github.io/lightweight-charts/)
 - **AI/LLM**:
-  - **Text**: Groq (Llama 3) for rapid structured analysis reports.
-  - **Vision**: Gemini 1.5 Pro/Flash for automated chart annotation and pattern recognition.
+  - **Text & Reasoning**: OpenRouter (`google/gemini-2.5-flash`) & Groq (Llama 3.3 70B) for rapid structured analysis reports, multi-pass continuation debate, and risk detection.
+  - **Vision & Playbook**: Gemini for automated chart annotation, pattern recognition, and playbook analysis.
 - **Data Pipeline**: Schwab Trader API (Market data & Level 1 WebSocket), Financial Modeling Prep (FMP - Primary Fundamental/Earnings), SEC EDGAR (Filings & PIPE detection), finviz, yfinance
 - **Deployment**: PM2 (Process Management), Nginx Proxy Manager, Docker Compose (PostgreSQL & Redis)
 
@@ -36,11 +36,26 @@ This platform automates the process of identifying, analyzing, and journaling ma
   - Warns of **"Float Blindness"** by displaying flashing red `UNVERIFIED` badges if the float metric fails to resolve, and colors micro-floats (<5M) fuchsia.
   - **Stop-Loss Calibration**: Displays absolute **ATR (1m)** and **Spread (Cents)** in the details drawer to verify if a tight 20-cent risk profile is structurally viable.
 
-### ⏱️ Real-Time Breakout Alerts & SSE Stream
+### 🎯 Multi-Timeframe S/R Momentum Scanner & Confluence Engine
+- **Stateless S/R Calculation**: Computes Tier 1 Daily, Tier 2 5-min, and Coincident levels with a 100-point rebalanced confluence scoring matrix.
+- **Warrior Low-Float Filters**: Filter presets for low float (<20M), price ($1–$20), RVOL (≥5.0x), and conviction scores (≥50).
+- **Execution Level Matrix**: High-density table and card grid with real-time WebSocket ticks, S/R proximity gauges, and audio alerts.
+
+### 📧 Nightly Email Digest & Continuation Candlestick Charts
+- **Automated 8:20 PM Cron Job**: Reviews Top 10 extended hours gainers with reflection lessons feedback.
+- **Top 5 Continuation Picks**: AI continuation analysis calculates key levels (HOD breakout, PM high, VWAP, S1 support, stop loss, ATR-14) and populates the database watchlist.
+- **Inline Candlestick Charts**: Standalone multi-panel dark theme charts (`digest_chart_service.py`) with 9/21 EMA ribbon, VWAP, volume SMA 20, RVOL, ATR-14, and level line overlays embedded directly via CID in rich HTML emails.
+
+### 🌐 Sector Relative Strength & Market Intelligence
+- **Sector ETF Tracking**: Evaluates 11 GICS sector SPDR ETFs vs SPY intraday using OneOption relative strength principles.
+- **Economic Calendar & Market Breadth**: Cached SPY/QQQ/IWM tracking and high-impact macro event notifications.
+
+### ⏱️ Real-Time Breakout Alerts & Journaling
 - **Visual Highlights**: Out-of-bounds breakouts flash neon amber rows on the dashboard with a 3.5s slow decay fade.
 - **Audio Chimes**: Dynamic browser-synthesized audio chimes trigger on breakouts without requiring external assets.
 - **Toast Notifications**: Stackable notifications with clickable actions that direct traders instantly to research screens.
-- **Telegram Bot**: Broadcasts breakout alerts dynamically formatted with TradingView hyperlinks.
+- **TradeStation Alert Import**: Ingest CSV/JSON TradeStation alerts with automated candlestick chart playbook generation.
+- **Alarm Metrics & KPIs**: Real-time tracking of chattering, peak 10m alarm rate, and bad actor symbols.
 
 ### 🔬 Interactive Deep Research
 - **Full Report**: AI-generated reports reviewing fundamental health, ownership structures, and technical setups.

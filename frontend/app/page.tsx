@@ -7,6 +7,7 @@ import AlertStream from '@/components/AlertStream'
 import EconomicCalendar from '@/components/EconomicCalendar'
 import HelpGuide from '@/components/HelpGuide'
 import DashboardHeader from '@/components/DashboardHeader'
+import TapeCoachWidget from '@/components/TapeCoachWidget'
 import { Panel, PanelLabel } from '@/components/Panel'
 import { getContinuationPicks, ContinuationPick } from '@/lib/api'
 import {
@@ -97,6 +98,9 @@ export default function DashboardPage() {
 
       {/* ── Command Summary Strip (4 Overview Cards) ── */}
       <CommandSummaryStrip />
+
+      {/* ── Warrior AI Tape Reader & Tactical Setup Coach ── */}
+      <TapeCoachWidget />
 
       {/* ── Row 1: Live screener (full width) ── */}
       <Panel>

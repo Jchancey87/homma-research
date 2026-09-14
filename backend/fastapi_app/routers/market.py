@@ -696,4 +696,20 @@ async def stocktwits_sentiment(ticker: str):
     return await asyncio.to_thread(get_stocktwits_sentiment, sym)
 
 
+# ---------------------------------------------------------------------------
+# Tape Reader & Setup Coach Endpoints
+# ---------------------------------------------------------------------------
+
+@router.get("/tape-coach/{ticker}")
+async def tape_coach_analysis(ticker: str, force_refresh: bool = False):
+    """
+    Get real-time AI Tape Reader metrics & tactical setup coach callouts for a ticker.
+    Spoken commentary and micro-pullback analysis.
+    """
+    from services.tape_reader_service import get_tape_coach_analysis
+    from validation import normalize_ticker
+    sym = normalize_ticker(ticker)
+    return await asyncio.to_thread(get_tape_coach_analysis, sym, force_refresh=force_refresh)
+
+
 

@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import {
   BarChart2, LayoutDashboard, Search, Bookmark,
-  BookOpen, AreaChart, Rss, ChevronDown, Sun, Moon, Settings, Menu, X, LayoutGrid
+  BookOpen, AreaChart, Rss, ChevronDown, Sun, Moon, Settings, Menu, X, LayoutGrid, Flame
 } from 'lucide-react'
 
 const journalsLinks = [
@@ -116,6 +116,15 @@ export default function NavBar() {
               >
                 <LayoutGrid size={14} />
                 Command Center
+              </Link>
+
+              {/* MTF S/R Scanner */}
+              <Link
+                href="/scanner"
+                className={getLinkClass(path === '/scanner')}
+              >
+                <Flame size={14} />
+                Scanner
               </Link>
 
               {/* 2. Charts Dropdown */}
@@ -310,6 +319,18 @@ export default function NavBar() {
               >
                 <LayoutGrid size={14} />
                 Command Center
+              </Link>
+            </div>
+
+            {/* SCANNER */}
+            <div>
+              <Link
+                href="/scanner"
+                onClick={() => setMenuOpen(false)}
+                className={getMobileLinkClass(path === '/scanner')}
+              >
+                <Flame size={14} />
+                Scanner
               </Link>
             </div>
 

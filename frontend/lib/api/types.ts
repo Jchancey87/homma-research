@@ -786,3 +786,24 @@ export interface AlertReviewDetailData {
   alerts: AlertReviewItem[]
 }
 
+export interface TapeCoachData {
+  ticker: string
+  last_price: number
+  setup_label: string
+  urgency: 'HIGH' | 'MEDIUM' | 'WATCH'
+  callout: string
+  actionable_play: string
+  psych_wall: number
+  dist_to_psych_cents: number
+  dist_to_psych_pct: number
+  ema9: number
+  dist_to_ema9_pct: number
+  pullback_count: number
+  vol_dryup_pct: number
+  vwap: number
+  active_patterns: string[]
+  pattern_score: number
+  tape_velocity: string
+  updated_at: string
+}
+

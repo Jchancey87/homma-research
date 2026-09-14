@@ -26,17 +26,19 @@ Column mapping (screener_alerts table):
 """
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
 import logging
 from datetime import datetime, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, UploadFile, File
 from pydantic import BaseModel, Field
 import asyncpg
 
 from fastapi_app.db import get_db
+from services.alert_chart_service import generate_alert_chart, generate_missing_alert_charts
 from validation import EASTERN_TZ
 
 logger = logging.getLogger(__name__)
@@ -77,6 +79,7 @@ class TSImportResult(BaseModel):
     inserted: int
     skipped: int
     errors: list[str] = Field(default_factory=list)
+    charts_queued: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -171,6 +174,8 @@ async def get_expected_fields():
 @router.post("/import/json", response_model=TSImportResult)
 async def import_json_alerts(
     records: list[TSAlertRecord],
+    generate_charts: bool = Query(False, description="Trigger background chart generation for imported alerts"),
+    background_tasks: BackgroundTasks = BackgroundTasks(),
     db: asyncpg.Connection = Depends(get_db),
 ):
     """
@@ -199,16 +204,27 @@ async def import_json_alerts(
             logger.error("TS alert import error for %s: %s", rec.symbol, exc)
             errors.append(f"{rec.symbol} @ {rec.time}: {exc}")
 
+    queued = False
+    if generate_charts and inserted > 0:
+        background_tasks.add_task(
+            generate_missing_alert_charts,
+            limit=inserted,
+            source="tradestation",
+        )
+        queued = True
+
     logger.info(
-        "[ts_alerts] JSON import done — inserted=%d skipped=%d errors=%d",
-        inserted, skipped, len(errors)
+        "[ts_alerts] JSON import done — inserted=%d skipped=%d errors=%d charts_queued=%s",
+        inserted, skipped, len(errors), queued
     )
-    return TSImportResult(inserted=inserted, skipped=skipped, errors=errors)
+    return TSImportResult(inserted=inserted, skipped=skipped, errors=errors, charts_queued=queued)
 
 
 @router.post("/import/csv", response_model=TSImportResult)
 async def import_csv_alerts(
     file: UploadFile = File(..., description="TradeStation CSV alert export"),
+    generate_charts: bool = Query(False, description="Trigger background chart generation for imported alerts"),
+    background_tasks: BackgroundTasks = BackgroundTasks(),
     db: asyncpg.Connection = Depends(get_db),
 ):
     """
@@ -262,8 +278,82 @@ async def import_csv_alerts(
             logger.error("TS CSV import error row %d: %s", row_num, exc)
             errors.append(f"Row {row_num}: {exc}")
 
+    queued = False
+    if generate_charts and inserted > 0:
+        background_tasks.add_task(
+            generate_missing_alert_charts,
+            limit=inserted,
+            source="tradestation",
+        )
+        queued = True
+
     logger.info(
-        "[ts_alerts] CSV import done — inserted=%d skipped=%d errors=%d",
-        inserted, skipped, len(errors)
+        "[ts_alerts] CSV import done — inserted=%d skipped=%d errors=%d charts_queued=%s",
+        inserted, skipped, len(errors), queued
     )
-    return TSImportResult(inserted=inserted, skipped=skipped, errors=errors)
+    return TSImportResult(inserted=inserted, skipped=skipped, errors=errors, charts_queued=queued)
+
+
+@router.post("/{alert_id}/generate-chart")
+async def generate_chart_for_alert(
+    alert_id: int,
+    db: asyncpg.Connection = Depends(get_db),
+):
+    """
+    Generate and save an automated dark-theme visual chart for a specific screener alert.
+    """
+    row = await db.fetchrow(
+        """
+        SELECT id, symbol, alert_time, trigger_price, stop_price, alert_type
+        FROM screener_alerts
+        WHERE id = $1
+        """,
+        alert_id,
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail=f"Alert {alert_id} not found")
+
+    try:
+        result = await asyncio.to_thread(
+            generate_alert_chart,
+            symbol=row["symbol"],
+            alert_time=row["alert_time"],
+            trigger_price=float(row["trigger_price"] or 0.0),
+            stop_price=float(row["stop_price"]) if row["stop_price"] is not None else None,
+            alert_type=row["alert_type"],
+            alert_id=row["id"],
+        )
+        return result
+    except Exception as exc:
+        logger.error("Failed to generate alert chart for alert %d: %s", alert_id, exc)
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@router.post("/generate-missing-charts")
+async def generate_missing_charts(
+    limit: int = Query(10, ge=1, le=100),
+    source: Optional[str] = Query("tradestation"),
+    background: bool = Query(False),
+    background_tasks: BackgroundTasks = BackgroundTasks(),
+):
+    """
+    Scan screener_alerts for alerts without charts and generate up to limit charts.
+    """
+    if background:
+        background_tasks.add_task(
+            generate_missing_alert_charts,
+            limit=limit,
+            source=source,
+        )
+        return {"status": "queued", "limit": limit, "source": source}
+
+    try:
+        result = await asyncio.to_thread(
+            generate_missing_alert_charts,
+            limit=limit,
+            source=source,
+        )
+        return result
+    except Exception as exc:
+        logger.error("Failed to generate missing charts: %s", exc)
+        raise HTTPException(status_code=500, detail=str(exc))

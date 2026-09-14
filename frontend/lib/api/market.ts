@@ -147,3 +147,8 @@ export const createObservation = (data: {
 
 export const deleteObservation = (id: number) =>
   api.delete(`/api/observations/${id}`).then(r => r.data)
+
+export const getTapeCoach = (ticker: string, forceRefresh = false) =>
+  api.get<import('./types').TapeCoachData>(`/api/market/tape-coach/${ticker}`, {
+    params: { force_refresh: forceRefresh }
+  }).then(r => r.data)

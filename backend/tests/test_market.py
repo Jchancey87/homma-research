@@ -217,3 +217,16 @@ async def test_stocktwits_trending_endpoint(client):
     body = resp.json()
     assert isinstance(body, list)
 
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_tape_coach_endpoint(client):
+    resp = await client.get("/api/market/tape-coach/CRE")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["ticker"] == "CRE"
+    assert "setup_label" in body
+    assert "callout" in body
+    assert "actionable_play" in body
+    assert "psych_wall" in body
+    assert "ema9" in body
+

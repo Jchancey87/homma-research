@@ -6,21 +6,18 @@
 * **Sector Relative Strength (OneOption strategy concept):** Replaced `MarketRegimeCard` with `SectorStrengthCard` measuring 11 GICS sector SPDR ETFs vs SPY intraday. Powered by `services/sector_strength_service.py` (`build_sector_strength`) and `/api/market/sector-strength`.
 * **MTF S/R Scanner Engine (ADR 0007):** Stateless S/R calculation and 100-point rebalanced confluence matrix in `backend/services/mtf_sr_service.py`. Generates Tier 1 Daily, Tier 2 5-min, and Coincident levels. Streamed via Schwab Streamer loop to Redis & `/api/market/mtf-scanner`. Rendered in `MTFScannerWidget.tsx`.
 * **Alert System DISABLED (2026-08-06):** `ALERTS_DISABLED = True` in `stream_client.py` (skips Redis publish + Telegram) and `tasks/alerts.py` (no-ops both Celery tasks). DB writes still run. Flip both flags to `False` to re-enable. Migration needed before TS import: `sql/ts_alerts_source_migration.sql`.
-* **TradeStation Import:** `POST /api/ts-alerts/import/csv` and `/json` in `fastapi_app/routers/ts_alerts.py`. Populates `screener_alerts` with `source='tradestation'`. Charts TBD.
+* **TradeStation Import & Chart Playbook:** `POST /api/ts-alerts/import/csv` and `/json` in `fastapi_app/routers/ts_alerts.py` with `generate_charts` flag. Endpoints `POST /api/ts-alerts/{alert_id}/generate-chart` and `/generate-missing-charts` powered by `backend/services/alert_chart_service.py`.
+* **Live AI Tape Reader & Setup Coach:** Micro-tape metrics (pullbacks, volume dryup, 9 EMA, psych walls) and real-time tactical commentary powered by `services/tape_reader_service.py` via `/api/market/tape-coach/{ticker}`. Rendered in `TapeCoachWidget.tsx` with Web Speech API voice callouts.
+* **Dedicated MTF S/R Scanner Page:** Restored orphaned `MTFScannerWidget` to dedicated route `/scanner` and added desktop/mobile links to `NavBar.tsx`.
 
 ## 👤 Session
-* **Status:** Complete.
-* **MTF S/R Level Matrix Redesign:** Redesigned `MTFScannerWidget.tsx` into a high-density Level Matrix execution table with single-row controls (presets, search, filter drawer, audio toggle), immediate support/resistance target prices, breakout/status badges, confluence score dials, and direct alert links.
-* **RVOL 10-Day Volume Calculation Fix:** Corrected Schwab volume field mapping (`avg10DaysVolume` instead of missing `vol10DayAverage`), normalized time-of-day cumulative volume curve against 10-day volume baseline, and capped display RVOL at 99.9x.
-* **Live Screener Quote Reconciliation:** `live_screener.py` batch-reconciles candidate quotes against Schwab `get_quotes` prior to ranking, filtering out unadjusted reverse stock split distortions.
-* **Nightly Email Digest & Continuation Watchlist Charts:**
-  - LLM Engine: OpenRouter `google/gemini-2.5-flash` for fast, structured multi-pass continuation & deep technical/fundamental evaluation.
-  - Review Top 10 gainers of the extended hours session (ordered by extended_change_pct/gap_pct).
-  - AI Continuation Analysis evaluating top 10 to select & rank Top 5 continuation candidates (saved to `continuation_picks`).
-  - Calculate key technical levels for next-day level alerts (Breakout/HOD, PM High, VWAP, Support S1/S2, Resistance R1/R2, Invalidation/Stop, ATR-14).
-  - Standalone and embedded Python candlestick chart generator (`services/digest_chart_service.py`) plotting OHLCV + EMA ribbon + VWAP + horizontal key level lines with price labels.
-  - Enhanced Nightly Email Digest with HTML formatting, key levels alert matrix, and inline CID-embedded chart images.
-  - CLI script support (`--dry-run`, `--ticker`, `--save-watchlist`, `--date`) for on-demand printing and automated watchlist population.
+* **Status:** Complete (Implemented Options 2–4).
+* **Goal:** 
+  1. Fixed 2 test edge cases (`continuation_analytics` NaN json serialization + `test_trigger_near_hod_radar` volume baseline) & updated `README.md`.
+  2. Built Automated Visual Chart Playbook (`alert_chart_service.py`, endpoints in `ts_alerts.py`, 10 tests in `test_alert_charts.py`).
+  3. Built Live AI Tape Reader & Setup Coach (`tape_reader_service.py`, `/api/market/tape-coach/{ticker}`, `TapeCoachWidget.tsx` with voice synthesis).
+  4. Restored `/scanner` dedicated page for `MTFScannerWidget` in `NavBar.tsx`.
+* **Assumptions:** Single user trading-research workstation with Schwab streaming, TimescaleDB, Next.js 14, and OpenRouter / Gemini / Groq LLM pipelines.
 
 ### 1. Codebase Architecture Refactoring (Chunks 1–5 Completed)
 - **Chunk 1 (Alert Engine)**: Decoupled alert detection into pure, stateless `backend/services/alert_detection_service.py` (ADR-0001). `stream_client.py` handles downstream DB/Redis/Telegram side-effects.

@@ -2,6 +2,26 @@
 
 This file tracks major milestones, debugging struggles, architectural decisions, and key repository states/git commits.
 
+## [2026-09-13] Live AI Tape Reader, Visual Chart Playbook for Alerts, & Scanner Route
+
+### Summary
+* Created Live AI Tape Reader & Tactical Setup Coach:
+  - `backend/services/tape_reader_service.py`: Computes 1m micro-tape metrics (pullbacks, volume dryup, 9 EMA distance, psych dollar walls, Warrior pattern recognition) and synthesizes punchy tactical commentary via OpenRouter Gemini 2.5 Flash with fallback and 15s TTL cache.
+  - Endpoint `GET /api/market/tape-coach/{ticker}` in `backend/fastapi_app/routers/market.py`.
+  - Frontend component `frontend/components/TapeCoachWidget.tsx` with Web Speech API voice callouts, audio chimes, and tactical play strip. Added to main dashboard `frontend/app/page.tsx`.
+* Built Automated Visual Chart Playbook for TradeStation & Historical Alerts:
+  - `backend/services/alert_chart_service.py`: Generates dark-theme mplfinance candlestick charts with EMA 9/21, VWAP, Volume SMA 20, trigger/stop level lines, and alert time markers. Automatically inserts captures into `chart_captures` and `chart_tags`.
+  - Endpoints `POST /api/ts-alerts/{alert_id}/generate-chart`, `POST /api/ts-alerts/generate-missing-charts`, and `generate_charts` import flag in `backend/fastapi_app/routers/ts_alerts.py`.
+  - 10 unit/integration tests in `backend/tests/test_alert_charts.py`.
+* Restored MTF S/R Scanner to dedicated page:
+  - Created `frontend/app/scanner/page.tsx` hosting `MTFScannerWidget`.
+  - Added desktop and mobile navigation links in `frontend/components/NavBar.tsx`.
+* Fixed test edge cases & updated documentation:
+  - Fixed NaN JSON serialization error in `backend/services/continuation_analytics.py`.
+  - Fixed RVOL volume baseline fixture in `backend/tests/test_new_alert_types.py`.
+  - Updated `README.md` with modern LLM stack and new feature documentation.
+* Verified 592/592 backend pytest and 56/56 frontend vitest passing; Next.js typecheck clean.
+
 ## [2026-08-26] Nightly Email Digest & Continuation Watchlist Chart Engine Upgrade
 
 ### Summary
