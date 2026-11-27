@@ -743,6 +743,7 @@ export interface AlertConfig {
   rvol_mid_weight: number
   rvol_low_weight: number
   enabled_alerts: Record<string, boolean>
+  alerts_disabled?: boolean
   alert_type?: string
   [key: string]: unknown
 }

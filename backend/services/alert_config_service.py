@@ -12,17 +12,86 @@ import logging
 import asyncpg
 from fastapi_app.db.alert_config import (
     fetch_alert_configs,
+    fetch_global_alert_config,
+    set_alerts_disabled_in_db,
     update_alert_config,
     fetch_alert_scoring_configs,
     update_alert_scoring_config
 )
+from services.redis_cache import aset_json, get_json, set_json
 
 log = logging.getLogger(__name__)
+
+ALERTS_DISABLED_REDIS_KEY = "alerts:disabled"
+ALERTS_DISABLED_REDIS_TTL = 300
 
 # Keep legacy methods for backward compatibility
 _config_cache: dict | None = None
 _config_cache_time: float = 0.0
 _TTL: float = 30.0
+
+
+async def _mirror_alerts_disabled_redis(disabled: bool) -> None:
+    try:
+        await aset_json(
+            ALERTS_DISABLED_REDIS_KEY,
+            {"disabled": bool(disabled)},
+            ttl_seconds=ALERTS_DISABLED_REDIS_TTL,
+        )
+    except Exception as exc:
+        log.debug("[alert_config_service] Redis mirror failed: %s", exc)
+
+
+async def get_global_alert_config(conn: asyncpg.Connection) -> dict:
+    """Fetch full global alert configuration and mirror alerts_disabled to Redis."""
+    cfg = await fetch_global_alert_config(conn)
+    await _mirror_alerts_disabled_redis(bool(cfg.get("alerts_disabled", True)))
+    return cfg
+
+
+async def set_alerts_disabled(conn: asyncpg.Connection, disabled: bool) -> dict:
+    """Persist alerts_disabled in DB, update local cache, and mirror to Redis."""
+    flag = bool(disabled)
+    ok = await set_alerts_disabled_in_db(conn, flag)
+    if not ok:
+        raise RuntimeError("Failed to persist alerts_disabled setting")
+    if _config_cache is not None:
+        _config_cache["alerts_disabled"] = flag
+    await _mirror_alerts_disabled_redis(flag)
+    return {"alerts_disabled": flag}
+
+
+def get_alerts_disabled_runtime_override() -> bool | None:
+    """Synchronous runtime reader checking Redis first, then Postgres."""
+    try:
+        cached = get_json(ALERTS_DISABLED_REDIS_KEY)
+        if isinstance(cached, dict) and isinstance(cached.get("disabled"), bool):
+            return cached["disabled"]
+    except Exception:
+        pass
+
+    try:
+        from database import get_connection
+        with get_connection() as conn:
+            cur = conn.execute(
+                "SELECT value->>'alerts_disabled' AS alerts_disabled FROM alert_configs WHERE key = 'global_config'"
+            )
+            row = cur.fetchone()
+        if row:
+            raw = row["alerts_disabled"] if isinstance(row, dict) else row[0]
+            if isinstance(raw, str):
+                lowered = raw.strip().lower()
+                if lowered in ("true", "false"):
+                    parsed = lowered == "true"
+                    set_json(
+                        ALERTS_DISABLED_REDIS_KEY,
+                        {"disabled": parsed},
+                        ttl_seconds=ALERTS_DISABLED_REDIS_TTL,
+                    )
+                    return parsed
+    except Exception as exc:
+        log.debug("[alert_config_service] Sync kill-switch lookup skipped: %s", exc)
+    return None
 
 async def get_cached_alert_config(conn: asyncpg.Connection, key: str = "global_config") -> dict:
     """Fetch configuration, caching it in memory with a 30-second TTL."""
@@ -52,7 +121,11 @@ async def get_cached_alert_config(conn: asyncpg.Connection, key: str = "global_c
 
 async def save_alert_config(conn: asyncpg.Connection, value: dict, key: str = "global_config") -> bool:
     """Save configuration to the DB and update the in-memory cache."""
-    value_json = json.dumps(value)
+    payload = dict(value)
+    has_kill_switch = "alerts_disabled" in payload
+    if has_kill_switch:
+        payload["alerts_disabled"] = bool(payload["alerts_disabled"])
+    value_json = json.dumps(payload)
     status = await conn.execute(
         """
         INSERT INTO alert_configs (key, value, updated_at)
@@ -64,8 +137,10 @@ async def save_alert_config(conn: asyncpg.Connection, value: dict, key: str = "g
     )
     global _config_cache, _config_cache_time
     if status in ("INSERT 0 1", "UPDATE 1"):
-        _config_cache = value
+        _config_cache = payload
         _config_cache_time = time.time()
+        if has_kill_switch:
+            await _mirror_alerts_disabled_redis(payload["alerts_disabled"])
         log.info("[alert_config_service] Configuration saved and cache updated.")
         return True
     else:

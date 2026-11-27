@@ -8,6 +8,7 @@ export default defineConfig({
     include: [
       'lib/**/*.test.ts',
       'components/**/*.test.{ts,tsx}',
+      'app/**/*.test.{ts,tsx}',
     ],
     setupFiles: ['./vitest.setup.ts'],
   },

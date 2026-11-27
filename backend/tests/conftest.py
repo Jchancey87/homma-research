@@ -142,6 +142,7 @@ def mock_external_apis():
 
     # Mock Telegram calls and disable alert kill-switch for unit tests
     with patch("fastapi_app.tasks.alerts.ALERTS_DISABLED", False), \
+         patch("fastapi_app.tasks.alerts._get_runtime_alerts_disabled_override", return_value=None), \
          patch("momentum_screener.schwab.stream_client.ALERTS_DISABLED", False), \
          patch("fastapi_app.tasks.alerts.send_telegram_message", return_value=True), \
          patch("fastapi_app.tasks.alerts.httpx.post") as mock_tg_post:

@@ -1,12 +1,13 @@
 'use client'
 import { useEffect, useState } from 'react'
-import { getAlertConfig, updateAlertConfig, AlertConfig } from '@/lib/api'
-import { Save, RefreshCw, Settings, Sliders, ToggleLeft, Activity } from 'lucide-react'
+import { getAlertConfig, updateAlertConfig, setAlertKillSwitch, AlertConfig } from '@/lib/api'
+import { Save, RefreshCw, Settings, Sliders, ToggleLeft, Activity, BellOff, BellRing } from 'lucide-react'
 
 export default function AlertConfigPage() {
   const [config, setConfig] = useState<AlertConfig | null>(null)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
+  const [togglingKillSwitch, setTogglingKillSwitch] = useState(false)
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
 
   useEffect(() => {
@@ -65,6 +66,29 @@ export default function AlertConfigPage() {
     })
   }
 
+  async function handleToggleKillSwitch() {
+    if (!config || togglingKillSwitch) return
+    const nextDisabled = !Boolean(config.alerts_disabled)
+    try {
+      setTogglingKillSwitch(true)
+      setMessage(null)
+      const res = await setAlertKillSwitch(nextDisabled)
+      const disabled = Boolean(res.alerts_disabled)
+      setConfig((prev) => (prev ? { ...prev, alerts_disabled: disabled } : null))
+      setMessage({
+        type: 'success',
+        text: disabled
+          ? 'Live alert dispatch DISABLED — Redis & Telegram suppressed (DB logging active).'
+          : 'Live alert dispatch ENABLED — Redis & Tier 1 Telegram active.',
+      })
+    } catch (err) {
+      console.error(err)
+      setMessage({ type: 'error', text: 'Failed to update live alert kill switch.' })
+    } finally {
+      setTogglingKillSwitch(false)
+    }
+  }
+
   if (loading) {
     return (
       <div className="flex h-96 items-center justify-center">
@@ -110,6 +134,57 @@ export default function AlertConfigPage() {
           {message.text}
         </div>
       )}
+
+      {/* Master Alert Dispatch Kill Switch */}
+      <div
+        className={`bg-[#111] border p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 ${
+          config.alerts_disabled ? 'border-[#ff003c]/40' : 'border-[#00ff00]/40'
+        }`}
+      >
+        <div className="space-y-1">
+          <div className="flex items-center gap-2.5">
+            {config.alerts_disabled ? (
+              <BellOff className="text-[#ff003c]" size={18} />
+            ) : (
+              <BellRing className="text-[#00ff00]" size={18} />
+            )}
+            <h2 className="font-mono text-sm font-bold uppercase text-white">
+              Master Alert Dispatch Kill Switch
+            </h2>
+            <span
+              className={`px-2 py-0.5 border font-mono text-[11px] font-bold uppercase ${
+                config.alerts_disabled
+                  ? 'bg-[#ff003c]/10 text-[#ff003c] border-[#ff003c]/30'
+                  : 'bg-[#00ff00]/10 text-[#00ff00] border-[#00ff00]/30'
+              }`}
+            >
+              {config.alerts_disabled ? 'DISABLED' : 'LIVE'}
+            </span>
+          </div>
+          <p className="font-mono text-xs text-gray-400">
+            DB persistence always stays active. Toggle controls Redis broadcast &amp; Telegram dispatch immediately without restarting services.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          role="switch"
+          aria-checked={!config.alerts_disabled}
+          onClick={handleToggleKillSwitch}
+          disabled={togglingKillSwitch}
+          className={`shrink-0 px-4 py-2 border font-mono text-xs uppercase font-bold transition-all disabled:opacity-50 ${
+            config.alerts_disabled
+              ? 'bg-[#00ff00]/10 hover:bg-[#00ff00]/25 text-[#00ff00] border-[#00ff00]/45'
+              : 'bg-[#ff003c]/10 hover:bg-[#ff003c]/25 text-[#ff003c] border-[#ff003c]/45'
+          }`}
+        >
+          {togglingKillSwitch
+            ? 'Updating...'
+            : config.alerts_disabled
+              ? 'Enable Alerts'
+              : 'Disable Alerts'}
+        </button>
+      </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         {/* Left Column: Core Thresholds & Confluence Weights */}

@@ -5,11 +5,88 @@ CRUD database helpers for alert configurations.
 """
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import asyncpg
 
+from fastapi_app.config import settings
+
 log = logging.getLogger(__name__)
+
+ALERT_TYPES = [
+    "VOLATILITY_HALT", "VOLATILITY_RESUME", "NEAR_HOD_RADAR", "VOLUME_SPIKE",
+    "PREV_DAY_BREAKOUT", "VWAP_CROSSOVER", "VWAP_BOUNCE", "RUNNING_UP",
+    "BULL_FLAG", "MULTI_TF_CONFLUENCE", "HALT_RESUME_MOMENTUM",
+]
+
+DEFAULT_GLOBAL_ALERT_CONFIG: dict = {
+    "alert_min_pct_increase": 0.03,
+    "alert_min_time_cooldown_mins": 2,
+    "watchlist_presence_weight": 20,
+    "watchlist_priority_tag_weight": 20,
+    "catalyst_confirmed_weight": 25,
+    "catalyst_speculative_weight": 15,
+    "catalyst_technical_weight": 10,
+    "float_micro_weight": 20,
+    "float_low_weight": 15,
+    "float_mid_weight": 10,
+    "session_regular_weight": 15,
+    "session_pre_weight": 10,
+    "session_post_weight": 5,
+    "alert_high_weight": 15,
+    "alert_mid_weight": 10,
+    "alert_low_weight": 5,
+    "rvol_high_weight": 15,
+    "rvol_mid_weight": 10,
+    "rvol_low_weight": 5,
+    "tier_1_threshold": 75,
+    "tier_2_threshold": 45,
+    "enabled_alerts": {at: True for at in ALERT_TYPES},
+}
+
+
+async def fetch_global_alert_config(conn: asyncpg.Connection) -> dict:
+    """Fetch the full global alert configuration merged with defaults and env kill switch."""
+    row = await conn.fetchrow("SELECT value FROM alert_configs WHERE key = 'global_config'")
+    raw_val: dict = {}
+    if row and row["value"] is not None:
+        raw_val = row["value"]
+        if isinstance(raw_val, str):
+            raw_val = json.loads(raw_val)
+        if not isinstance(raw_val, dict):
+            raw_val = {}
+
+    merged = copy.deepcopy(DEFAULT_GLOBAL_ALERT_CONFIG)
+    merged_enabled = dict(merged["enabled_alerts"])
+    if isinstance(raw_val.get("enabled_alerts"), dict):
+        merged_enabled.update(raw_val["enabled_alerts"])
+
+    for k, v in raw_val.items():
+        if k != "enabled_alerts":
+            merged[k] = v
+    merged["enabled_alerts"] = merged_enabled
+
+    if not isinstance(raw_val.get("alerts_disabled"), bool):
+        merged["alerts_disabled"] = bool(settings.alerts_disabled)
+    return merged
+
+
+async def set_alerts_disabled_in_db(conn: asyncpg.Connection, disabled: bool) -> bool:
+    """Persist the runtime alerts_disabled kill-switch inside global_config."""
+    val = await fetch_global_alert_config(conn)
+    val["alerts_disabled"] = bool(disabled)
+    status = await conn.execute(
+        """
+        INSERT INTO alert_configs (key, value, updated_at)
+        VALUES ('global_config', $1::jsonb, NOW())
+        ON CONFLICT (key) DO UPDATE
+        SET value = EXCLUDED.value, updated_at = NOW()
+        """,
+        json.dumps(val),
+    )
+    return status in ("INSERT 0 1", "UPDATE 1")
+
 
 async def fetch_alert_configs(conn: asyncpg.Connection) -> list[dict]:
     """Fetch all alert type configurations, parsed as a list of dicts."""

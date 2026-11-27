@@ -14,10 +14,16 @@ import {
 } from './types'
 
 export const getAlertConfig = () =>
-  api.get<AlertConfig>('/api/alert-config').then(r => r.data)
+  api.get<AlertConfig>('/api/alert-config/global').then(r => r.data)
 
 export const updateAlertConfig = (data: AlertConfig) =>
-  api.put<{ status: string }>('/api/alert-config', data).then(r => r.data)
+  api.put<{ status: string; config?: AlertConfig }>('/api/alert-config/global', data).then(r => r.data)
+
+export const getAlertKillSwitch = () =>
+  api.get<{ alerts_disabled: boolean }>('/api/alert-config/kill-switch').then(r => r.data)
+
+export const setAlertKillSwitch = (alertsDisabled: boolean) =>
+  api.put<{ status: string; alerts_disabled: boolean }>('/api/alert-config/kill-switch', { alerts_disabled: alertsDisabled }).then(r => r.data)
 
 export const getAlertHistory = (limit = 50) =>
   api.get('/api/alerts/history', { params: { limit } }).then(r => r.data)

@@ -23,11 +23,26 @@ logger = get_task_logger(__name__)
 ALERTS_DISABLED: bool = settings.alerts_disabled
 
 
+def _get_runtime_alerts_disabled_override() -> bool | None:
+    try:
+        from services.alert_config_service import get_alerts_disabled_runtime_override
+        return get_alerts_disabled_runtime_override()
+    except Exception:
+        return None
+
+
+def is_alerts_disabled() -> bool:
+    override = _get_runtime_alerts_disabled_override()
+    if override is not None:
+        return override
+    return ALERTS_DISABLED
+
+
 def send_telegram_message(message: str) -> bool:
     """
     Directly sends a raw markdown message to Telegram (synchronous helper).
     """
-    if ALERTS_DISABLED:
+    if is_alerts_disabled():
         logger.info("[ALERTS_DISABLED] Telegram message suppressed: %.80s...", message)
         return False
 
@@ -238,7 +253,7 @@ def send_telegram_alert_task(alert_data: dict) -> dict:
     Sends a real-time breakout alert notification to Telegram via Bot API.
     Body formatting is driven by ALERT_TYPE_META; see _format_alert_message.
     """
-    if ALERTS_DISABLED:
+    if is_alerts_disabled():
         logger.info(
             "[ALERTS_DISABLED] Telegram alert suppressed for %s (%s)",
             alert_data.get("symbol"), alert_data.get("alert_type")

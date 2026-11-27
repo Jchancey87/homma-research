@@ -85,7 +85,7 @@ Per [PRODUCT.md](../PRODUCT.md), [DESIGN.md](../DESIGN.md), and [ARCHITECTURE.md
   - Replace hardcoded `timedelta(hours=-4)` with `EASTERN_TZ`, filter 1-min candles strictly to `target_date`, filter daily candles to `<= target_date`, and share Polygon 429 retry/pacing with [backfill_gainers.py](../backend/jobs/backfill_gainers.py).
 - [x] **Remove hardcoded DB passwords & make `ALERTS_DISABLED` configurable:**
   - Strip default `journal1` credential fallbacks from [config.py](../backend/config.py) and [stream_client.py](../momentum_screener/schwab/stream_client.py) (fail fast if `DATABASE_URL` is unset).
-  - Move `ALERTS_DISABLED` from code constants into `alert_configs` / `.env` with a toggle on `/alert-config` *(env-driven in `config.py`, `tasks/alerts.py`, `stream_client.py`; UI toggle deferred to Tier 1/alert-config)*.
+  - Move `ALERTS_DISABLED` from code constants into `alert_configs` / `.env` with a toggle on `/alert-config` *(env-driven in `config.py`, `tasks/alerts.py`, `stream_client.py` with a persisted DB/Redis runtime toggle on `/alert-config`)*.
 - [x] **Modernize LLM/Vision config & add `LLMTransport` guardrails:**
   - Configure distinct fast vs. deep reasoning models in `.env` (e.g., fast tier for tagging/Tape Coach, frontier reasoning model for Deep Research/Continuation) and configure an active multimodal vision model via OpenRouter (retiring `gemini-1.5-pro`).
   - Add `timeout=45.0`, retries with exponential backoff, fallback model support, and token/cost logging in [transport.py](../backend/llm/transport.py).

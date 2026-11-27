@@ -770,7 +770,7 @@ class SchwabStreamer:
                 'stop_risk_pct': round(stop_risk_pct, 2)
             }
 
-            if ALERTS_DISABLED:
+            if self._is_alerts_disabled():
                 logger.info(
                     "[ALERTS_DISABLED] Redis publish + Telegram skipped for %s (%s)",
                     symbol, alert_type
@@ -792,6 +792,21 @@ class SchwabStreamer:
             if result != 'ERROR':
                 logger.info(f"🔇 Alert {alert_type} for {symbol} suppressed: {result}")
             return False
+
+    def _is_alerts_disabled(self) -> bool:
+        if getattr(self, "db_pool", None) is not None:
+            try:
+                raw = redis_client.get("alerts:disabled")
+                if raw is not None:
+                    parsed = json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
+                    if isinstance(parsed, dict) and isinstance(parsed.get("disabled"), bool):
+                        return parsed["disabled"]
+            except Exception:
+                pass
+        cfg_val = self.global_config.get("alerts_disabled")
+        if isinstance(cfg_val, bool):
+            return cfg_val
+        return ALERTS_DISABLED
 
     async def load_initial_config(self):
         try:
