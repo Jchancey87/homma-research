@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react'
 import { getMarketBreadth, MarketBreadthData } from '@/lib/api'
 import { TrendingUp, TrendingDown, Minus, RefreshCw } from 'lucide-react'
+import { useSharedWebSocket } from './live-gainers/useAlertStream'
 
 function chgColor(v: number | null) {
   if (v == null) return 'text-gray-500'
@@ -27,6 +28,8 @@ export default function MarketBreadthBar() {
   const [loading, setLoading] = useState(true)
   const [lastFetch, setLastFetch] = useState<Date | null>(null)
 
+  const { connected: wsConnected, subscribe } = useSharedWebSocket()
+
   const load = async () => {
     try {
       const d = await getMarketBreadth()
@@ -37,11 +40,23 @@ export default function MarketBreadthBar() {
   }
 
   useEffect(() => {
+    const unsubscribe = subscribe((msg: Record<string, unknown>) => {
+      if (msg.type === 'breadth_update' && msg.data && typeof msg.data === 'object') {
+        setData(msg.data as MarketBreadthData)
+        setLastFetch(new Date())
+        setLoading(false)
+      }
+    })
+    return () => { unsubscribe() }
+  }, [subscribe])
+
+  useEffect(() => {
     load()
-    // Auto-refresh every 15 minutes
+    if (wsConnected) return
+    // Fallback auto-refresh every 15 minutes only when WS disconnected
     const iv = setInterval(load, 15 * 60 * 1000)
     return () => clearInterval(iv)
-  }, [])
+  }, [wsConnected])
 
   const bias = BIAS_CONFIG[data?.bias ?? 'unknown']
 

@@ -19,10 +19,11 @@ echo "📥 Pulling latest code from git..."
 cd $PROJECT_ROOT
 git pull
 
-# 2. Update Backend (if dependencies changed)
-echo "🐍 Updating backend dependencies..."
+# 2. Update Backend (dependencies + Alembic schema migrations)
+echo "🐍 Updating backend dependencies & running migrations..."
 source $BACKEND_DIR/venv/bin/activate
 pip install -r $BACKEND_DIR/requirements.txt
+(cd "$BACKEND_DIR" && alembic upgrade head)
 deactivate
 
 # 3. Build Frontend
@@ -31,7 +32,6 @@ cd $FRONTEND_DIR
 echo "NEXT_PUBLIC_API_URL=https://homma-research.homma.casa" > .env.local
 export CI=true
 npx pnpm@9 install --frozen-lockfile  # Ensures exact pinned packages are installed
-export NEXT_IGNORE_INCORRECT_LOCKFILE=1
 export NEXT_PUBLIC_API_URL="https://homma-research.homma.casa"
 npx pnpm@9 run build
 

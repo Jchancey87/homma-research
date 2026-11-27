@@ -2,6 +2,51 @@
 
 This file tracks major milestones, debugging struggles, architectural decisions, and key repository states/git commits.
 
+## [2026-11-27] Upgrade Spec Tier 3 — Terminal UX, Setup Edge Matrix & Pre-Market SEC/PIPE Dilution Scanner
+
+### Summary
+* Single-Screen Terminal UX, Dark-Only Mode & Keyboard Navigation:
+  - Consolidated [`NavBar.tsx`](file:///home/jackc/projects/homma-research/frontend/components/NavBar.tsx) to 5 top-level workspaces (**Terminal**, **Scanner**, **Research**, **Journals**, **Watchlist**) and enforced Dark-Only mode per `DESIGN.md` in [`layout.tsx`](file:///home/jackc/projects/homma-research/frontend/app/layout.tsx) (removed half-broken light toggle).
+  - Added global [`TerminalWorkspaceProvider.tsx`](file:///home/jackc/projects/homma-research/frontend/components/TerminalWorkspaceProvider.tsx), [`CommandPalette.tsx`](file:///home/jackc/projects/homma-research/frontend/components/CommandPalette.tsx) (`Cmd+K` / `/` to inspect ticker, launch 1-click AI Trade Plan with `?autorun=1`, add to watchlist, toggle global alert mute, trigger dilution scan), and right-hand slide-over [`TickerWorkspaceDrawer.tsx`](file:///home/jackc/projects/homma-research/frontend/components/TickerWorkspaceDrawer.tsx) (Mini Lightweight Chart + MTF S/R levels + AI Tape Coach + cached/live Go/No-Go Trade Plan card).
+* Closed-Loop Setup Edge Analytics & Grounded Journal Memory:
+  - Created [`edge_analytics_service.py`](file:///home/jackc/projects/homma-research/backend/services/edge_analytics_service.py) joining `daily_gainers`, `pump_classifications`, `continuation_picks`, and `screener_alerts` (15m MFE/MAE) sliced by Float × Catalyst, RVOL, and Time-of-Day, exposed via `GET /api/gainers/edge-matrix` and rendered in [`SetupEdgeMatrix.tsx`](file:///home/jackc/projects/homma-research/frontend/components/SetupEdgeMatrix.tsx) on `/`.
+  - Injected matching historical edge stats + `continuation_reflections` guardrails (`avoid_sectors`, `max_float`) directly into [`trade_plan_service.py`](file:///home/jackc/projects/homma-research/backend/services/trade_plan_service.py) and [`tape_reader_service.py`](file:///home/jackc/projects/homma-research/backend/services/tape_reader_service.py).
+* Automated Pre-Market PIPE & SEC Dilution Scanner:
+  - Created [`dilution_scanner_service.py`](file:///home/jackc/projects/homma-research/backend/services/dilution_scanner_service.py) scanning top 20 gappers for 8-K PIPEs (populating `pipe_filings`), S-3 shelves, 424B5 ATMs, and toxic warrants; scheduled pre-market (6–9 AM ET every 20m) in `celery-beat`, exposed via `GET /api/gainers/dilution-badges` & `POST /api/gainers/dilution-scan`, enriched O(1) in [`live_screener.py`](file:///home/jackc/projects/homma-research/backend/services/live_screener.py), and surfaced as prominent red dilution badges inside [`GainerTable.tsx`](file:///home/jackc/projects/homma-research/frontend/components/live-gainers/GainerTable.tsx) and the Ticker Drawer.
+
+## [2026-11-27] Upgrade Spec Tier 2 — Next-Gen AI Pipeline, Single Scheduler, Redis/Pooling & Bundle Diet
+
+### Summary
+* Structured, parallel & streaming AI engine:
+  - Upgraded [`backend/llm/transport.py`](file:///home/jackc/projects/homma-research/backend/llm/transport.py) with `AsyncOpenAI` (`achat`, `achat_structured`, `astream_chat`), Pydantic `response_format` JSON schema validation ([`backend/llm/schemas.py`](file:///home/jackc/projects/homma-research/backend/llm/schemas.py)), multimodal image support, and XML injection guardrails across sync/async/stream paths.
+  - Parallelized [`ContinuationAnalyzer`](file:///home/jackc/projects/homma-research/backend/llm/analyzers/continuation_analyzer.py) and `get_continuation_analysis` across tickers and Bull/Bear branches using `asyncio.gather` + `asyncio.Semaphore`.
+  - Built Unified 1-Click Streaming **AI Trade Plan**: [`backend/services/trade_plan_service.py`](file:///home/jackc/projects/homma-research/backend/services/trade_plan_service.py) gathers Risk, Catalyst, Context, PIPE & session chart PNG concurrently and streams a single multimodal Go/No-Go Trade Plan over `POST /api/research/trade-plan/stream` (direct unbuffered SSE passthrough in [`frontend/proxy.js`](file:///home/jackc/projects/homma-research/frontend/proxy.js)), rendered in [`TradePlanView.tsx`](file:///home/jackc/projects/homma-research/frontend/components/research/TradePlanView.tsx) and default `/research` tab without 2.5s DB polling.
+* Single scheduler, Redis caching, psycopg2 pool & RFC-001 market extraction:
+  - Unified all 10 periodic jobs in `celery-beat` ([`tasks/scheduled_tasks.py`](file:///home/jackc/projects/homma-research/backend/fastapi_app/tasks/scheduled_tasks.py) + [`celery_app.py`](file:///home/jackc/projects/homma-research/backend/fastapi_app/celery_app.py)); removed APScheduler startup from [`main.py`](file:///home/jackc/projects/homma-research/backend/fastapi_app/main.py).
+  - Added [`services/redis_cache.py`](file:///home/jackc/projects/homma-research/backend/services/redis_cache.py) (sync/async Redis TTL cache + Pub/Sub + bounded in-memory TTL fallback) for breadth, calendar, sector-strength, command-summary, and tape-coach (`_TAPE_CACHE`); upgraded [`backend/database.py`](file:///home/jackc/projects/homma-research/backend/database.py) to `psycopg2.pool.ThreadedConnectionPool`.
+  - Extracted inline business logic out of 717-line [`routers/market.py`](file:///home/jackc/projects/homma-research/backend/fastapi_app/routers/market.py) (now 114 lines) into [`services/market_service.py`](file:///home/jackc/projects/homma-research/backend/services/market_service.py).
+* WebSocket push migration & bundle diet:
+  - Extended [`websocket_alerts.py`](file:///home/jackc/projects/homma-research/backend/fastapi_app/websocket_alerts.py) with Redis Pub/Sub channels (`screener:snapshots`, `market:breadth`, `llm:jobs`) + active-client snapshot broadcaster; migrated `LiveGainers`, `DashboardHeader`, `MarketBreadthBar`, `CommandSummaryStrip`, `MomentumBreadthBanner`, `MTFScannerWidget`, and `/research` job watcher to `useSharedWebSocket` push (gating REST polling to WS-disconnected fallback only; removed redundant `setInterval` in `FeaturePanel.tsx`).
+  - Rewrote [`HeatMap.tsx`](file:///home/jackc/projects/homma-research/frontend/components/HeatMap.tsx) in Tailwind CSS Grid + SVG and uninstalled `react-plotly.js` & `@types/react-plotly.js` (0 plotly references in `.next/static`).
+* Verification: 12/12 new Tier 2 backend tests (53/53 targeted backend suite), 62/62 frontend Vitest, clean Next.js 14 production build.
+
+## [2026-11-26] Upgrade Spec Tier 1 — Security, Alembic/DATE Schema, & Integration Health Monitor
+
+### Summary
+* Defense-in-depth auth & rate limiting:
+  - Added [`fastapi_app/security.py`](file:///home/jackc/projects/homma-research/backend/fastapi_app/security.py) enforcing Bearer, `X-API-Key`, `?token=`, or Pangolin trusted headers (restricted to `TRUSTED_PROXY_IPS` + optional `TRUSTED_PROXY_SECRET`) across all mutating HTTP routes, guarded `/storage/{file_path:path}` (path-traversal checked), and `/ws/alerts` prior to handshake accept.
+  - Added [`fastapi_app/rate_limit.py`](file:///home/jackc/projects/homma-research/backend/fastapi_app/rate_limit.py) (Redis-backed with in-memory fallback) enforcing per-minute LLM limits and hourly `force=true` per-ticker caps across `analysis.py`, `market.py` (`tape-coach`), `rundown.py`, and `watchlist.py`.
+  - Replaced full-buffer `await image.read()` in [`routers/charts.py`](file:///home/jackc/projects/homma-research/backend/fastapi_app/routers/charts.py) with chunked `_read_upload_bounded` aborting with HTTP `413` above `max_upload_bytes`.
+  - Tightened CORS methods/headers and HTTPS-only HSTS + CSP in [`main.py`](file:///home/jackc/projects/homma-research/backend/fastapi_app/main.py); added Origin validation & HTTP/WS idle timeouts in [`frontend/proxy.js`](file:///home/jackc/projects/homma-research/frontend/proxy.js).
+* Alembic & schema normalization:
+  - Initialized Alembic ([`alembic.ini`](file:///home/jackc/projects/homma-research/backend/alembic.ini), [`env.py`](file:///home/jackc/projects/homma-research/backend/alembic/env.py)) with `0001_baseline` (consolidating `schema.sql`, `V012-V013`, `sql/`, and `continuation_reflections`, removing runtime DDL from `main.py`) and `0002_normalize_dates_indexes` migrating 5 `TEXT` date columns to `DATE` + adding `idx_rss_feed_pool_status_published` & `idx_llm_jobs_status_updated`.
+  - Applied `alembic upgrade head` on `192.168.0.201` and verified index scans via `EXPLAIN`. Added `coerce_date()` across asyncpg DB modules.
+  - Added [`services/maintenance_service.py`](file:///home/jackc/projects/homma-research/backend/services/maintenance_service.py) + APScheduler jobs for 30d `rss_feed_pool` / 90d `llm_jobs` pruning and 5-min stuck `llm_jobs` watchdog.
+* Integration health & UI:
+  - Added `GET /api/health/integrations` ([`routers/health.py`](file:///home/jackc/projects/homma-research/backend/fastapi_app/routers/health.py) + [`services/integration_health_service.py`](file:///home/jackc/projects/homma-research/backend/services/integration_health_service.py)) reporting DB, Redis, Schwab 7-day OAuth countdown, Polygon/FMP, and Celery heartbeat.
+  - Added persistent warning banner in [`NavBar.tsx`](file:///home/jackc/projects/homma-research/frontend/components/NavBar.tsx) and replaced silent `catch {}` in [`frontend/app/page.tsx`](file:///home/jackc/projects/homma-research/frontend/app/page.tsx) with explicit error UI.
+* Verification: 10/10 new Tier 1 backend tests + 604/607 full pytest (3 pre-existing time/date-sensitive failures), 58/58 frontend Vitest, and clean Next.js production build.
+
 ## [2026-09-13] Live AI Tape Reader, Visual Chart Playbook for Alerts, & Scanner Route
 
 ### Summary

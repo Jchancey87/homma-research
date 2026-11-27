@@ -20,6 +20,8 @@ from typing import Optional
 
 import asyncpg
 
+from .core import coerce_date
+
 
 # ---------------------------------------------------------------------------
 # chart_captures — writes
@@ -46,7 +48,7 @@ async def insert_chart_capture(
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
         RETURNING id
         """,
-        ticker, capture_date, timeframe, image_path, setup_type,
+        ticker, coerce_date(capture_date), timeframe, image_path, setup_type,
         cleanliness_score, tags_json, notes,
     )
     return row["id"]
@@ -152,10 +154,10 @@ async def list_chart_captures(
         params.append(setup_type)
     if date_from:
         conditions.append(f"cc.capture_date >= ${len(params) + 1}")
-        params.append(date_from)
+        params.append(coerce_date(date_from))
     if date_to:
         conditions.append(f"cc.capture_date <= ${len(params) + 1}")
-        params.append(date_to)
+        params.append(coerce_date(date_to))
     if min_cleanliness is not None:
         conditions.append(f"cc.cleanliness_score >= ${len(params) + 1}")
         params.append(min_cleanliness)

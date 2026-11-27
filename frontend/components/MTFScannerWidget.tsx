@@ -117,13 +117,14 @@ export const MTFScannerWidget: React.FC<MTFScannerWidgetProps> = ({
     }
   }, [subscribe])
 
-  // Periodic fallback refresh (every 30s)
+  // Periodic fallback refresh (every 30s) ONLY when WebSocket is disconnected
   useEffect(() => {
+    if (wsConnected) return
     const timer = setInterval(() => {
       fetchScannerData(false)
     }, 30000)
     return () => clearInterval(timer)
-  }, [fetchScannerData])
+  }, [fetchScannerData, wsConnected])
 
   // Apply preset logic
   const handleSelectPreset = (newPreset: PresetType) => {

@@ -3,7 +3,7 @@ module.exports = {
     {
       name: "fastapi-backend",
       script: "/opt/trading-journal/backend/venv/bin/uvicorn",
-      args: "fastapi_app.main:app --port 5000 --host 0.0.0.0",
+      args: "fastapi_app.main:app --port 5000 --host 127.0.0.1",
       cwd: "/opt/trading-journal/backend",
       interpreter: "none",
       watch: false,

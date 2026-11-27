@@ -260,12 +260,15 @@ async def fetch_and_ingest_feeds(conn: asyncpg.Connection) -> dict[str, int]:
     )
     _SEC_UA = "homma-research/1.0 contact@hommaresearch.com"
 
+    from fastapi_app.security import validate_external_url
+
     async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
         for src in active_sources:
             category = (src.get("category") or "").lower()
             ua = _SEC_UA if category == "sec" else _DEFAULT_UA
             try:
-                res = await client.get(src["feed_url"], headers={"User-Agent": ua})
+                safe_url = validate_external_url(src["feed_url"])
+                res = await client.get(safe_url, headers={"User-Agent": ua})
                 if res.status_code != 200:
                     log.warning(f"[rss_service] Feed {src['name']} returned HTTP {res.status_code}")
                     continue

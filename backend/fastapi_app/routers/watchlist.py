@@ -13,7 +13,7 @@ import logging
 from typing import Optional
 
 import asyncpg
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Response, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, File, Response, BackgroundTasks
 
 from ..config import settings
 from ..db import get_db
@@ -240,10 +240,18 @@ async def _run_enrichment_in_background(group_id: Optional[int], force: bool = F
 @router.post("/enrich", status_code=202)
 async def enrich_watchlist(
     background_tasks: BackgroundTasks,
+    request: Request,
     group_id: Optional[int] = None,
     force: bool = False,
 ):
     """Enrich watchlist items with fundamental metrics in the background."""
+    from ..rate_limit import enforce_llm_rate_limit
+    enforce_llm_rate_limit(
+        request,
+        "watchlist_enrich",
+        ticker=f"GROUP_{group_id}" if group_id is not None else "ALL",
+        force=force,
+    )
     background_tasks.add_task(_run_enrichment_in_background, group_id, force)
     return {"success": True, "message": "Enrichment started in background."}
 
@@ -305,7 +313,10 @@ async def import_watchlist(
     group_id: Optional[int] = None,
 ):
     """Import tickers from a CSV file."""
-    content = await file.read()
+    from ..config import settings
+    from ..security import read_upload_bounded
+
+    content = await read_upload_bounded(file, settings.max_csv_upload_bytes)
     try:
         csv_text = content.decode("utf-8")
     except UnicodeDecodeError:

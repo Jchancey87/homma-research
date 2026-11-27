@@ -24,7 +24,7 @@ import {
 } from 'lucide-react'
 import { GainerTable } from './live-gainers/GainerTable'
 import { SessionBadge } from './live-gainers/badges'
-import { useAlertStream } from './live-gainers/useAlertStream'
+import { useAlertStream, useSharedWebSocket } from './live-gainers/useAlertStream'
 import { LiveGainersModal } from './LiveGainersModal'
 import { ToastStack } from './ToastStack'
 
@@ -129,7 +129,21 @@ export default function LiveGainers({ initialSnap = null, initialWatchlist = EMP
     }
   }, [])
 
-  // Initial load + polling
+  const { subscribe } = useSharedWebSocket()
+
+  // Subscribe to server-pushed screener snapshots over shared WebSocket
+  useEffect(() => {
+    const unsubscribe = subscribe((msg: Record<string, unknown>) => {
+      if (msg.type === 'screener_snapshot' && msg.data && typeof msg.data === 'object') {
+        setSnap(msg.data as LiveGainerSnapshot)
+        setLoading(false)
+        setError(null)
+      }
+    })
+    return () => { unsubscribe() }
+  }, [subscribe])
+
+  // Initial load + fallback REST polling ONLY when WebSocket is disconnected
   useEffect(() => {
     if (!initialSnap) {
       fetchData()
@@ -141,16 +155,11 @@ export default function LiveGainers({ initialSnap = null, initialWatchlist = EMP
     const startPolling = () => {
       if (timerRef.current) clearInterval(timerRef.current)
       timerRef.current = setInterval(() => {
-        if (document.visibilityState === 'visible') {
-          const isWs = wsConnectedRef.current
-          const now = Date.now()
-          // Poll every 3s if WS disconnected (price + list), or every 15s if WS connected (candidate discovery + re-rank)
-          if (!isWs || (now - lastPolledRef.current >= 15000)) {
-            lastPolledRef.current = now
-            fetchData()
-          }
+        if (document.visibilityState === 'visible' && !wsConnectedRef.current) {
+          lastPolledRef.current = Date.now()
+          fetchData()
         }
-      }, 3000)
+      }, 5000)
     }
 
     const handleVisibilityChange = () => {

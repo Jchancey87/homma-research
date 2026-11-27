@@ -18,8 +18,10 @@ import asyncpg
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
 
+from ..config import settings
 from ..db import get_db
 from ..db import charts as db_charts
+from ..security import read_upload_bounded as _read_upload_bounded
 from services.chart_service import VALID_TAGS, save_chart_image, validate_tags
 from validation import normalize_ticker
 
@@ -81,13 +83,14 @@ async def upload_chart(
 
     ticker_norm = normalize_ticker(ticker)
 
-    # Save image — adapt FastAPI UploadFile to framework-agnostic (bytes, content_type, filename)
+    # Save image — stream-check size before buffering full payload into RAM
+    blob = await _read_upload_bounded(image, settings.max_upload_bytes)
     try:
-        blob = await image.read()
         image_path = await asyncio.to_thread(
             save_chart_image,
             blob, image.content_type or "", image.filename or "",
             ticker=ticker_norm, capture_date=parsed_date.isoformat(),
+            verify_magic=True,
         )
     except ValueError as exc:
         raise HTTPException(status_code=415, detail=str(exc))
@@ -237,8 +240,8 @@ async def gemini_import(
 
     image_path: Optional[str] = None
     if annotated_image and annotated_image.filename:
+        blob = await _read_upload_bounded(annotated_image, settings.max_upload_bytes)
         try:
-            blob = await annotated_image.read()
             image_path = await asyncio.to_thread(
                 save_chart_image,
                 blob, annotated_image.content_type or "", annotated_image.filename or "",

@@ -13,11 +13,12 @@ from datetime import date as date_cls
 from typing import Optional
 
 import asyncpg
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from ..db import get_db
 from ..db import rundown as db_rundown
+from ..rate_limit import enforce_llm_rate_limit
 from services import rundown_service
 
 log = logging.getLogger(__name__)
@@ -54,12 +55,19 @@ async def get_today_rundown(
 @router.post("/generate", status_code=201)
 async def generate_rundown(
     body: RundownGenerateRequest,
+    request: Request,
     db: asyncpg.Connection = Depends(get_db),
 ):
     """
     Generate or refresh a Daily Market Rundown.
     Optionally accepts raw morning research email text to extract & synthesize key info.
     """
+    enforce_llm_rate_limit(
+        request,
+        "rundown",
+        ticker=body.date.isoformat() if body.date else "TODAY",
+        force=body.force_refresh,
+    )
     return await rundown_service.get_or_generate_rundown(
         db,
         target_date=body.date,

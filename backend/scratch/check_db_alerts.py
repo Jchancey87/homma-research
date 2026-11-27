@@ -1,9 +1,10 @@
 import asyncio
+import os
 import asyncpg
 from datetime import datetime
 
 async def main():
-    dsn = "postgresql://journal:journal1@192.168.0.201:5432/trading_journal"
+    dsn = os.environ["DATABASE_URL"]
     print(f"Connecting to database: {dsn}")
     conn = await asyncpg.connect(dsn)
     try:

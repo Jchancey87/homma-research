@@ -86,7 +86,11 @@ async def app(pool_lifecycle):
     (see client fixture) so APScheduler never runs during tests.
     """
     from fastapi_app.main import app as _app
+    from fastapi_app.config import settings
     from fastapi_app.db import get_db, get_pool
+
+    if not settings.api_auth_token:
+        settings.api_auth_token = "test-suite-api-token"
 
     # Override get_db so routes use our already-running pool, not lifespan's
     async def _get_db_override():
@@ -105,13 +109,16 @@ async def app(pool_lifecycle):
 @pytest_asyncio.fixture(scope="session")
 async def client(app):
     """
-    HTTPX AsyncClient bound to the FastAPI app.
+    HTTPX AsyncClient bound to the FastAPI app (authenticated with test token).
     lifespan="off" prevents APScheduler from starting inside the pytest event
     loop (which would hang indefinitely).
     """
+    from fastapi_app.config import settings
+
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app, raise_app_exceptions=True),
         base_url="http://testserver",
+        headers={"X-API-Key": settings.api_auth_token},
         timeout=30.0,
     ) as ac:
         yield ac

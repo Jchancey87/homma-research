@@ -39,14 +39,11 @@ logger = logging.getLogger(__name__)
 # Set True to disable all alert dispatch (Redis broadcast + Telegram).
 # DB persistence is still written so history is preserved.
 # Flip to False to re-enable when the new TradeStation import system is ready.
-ALERTS_DISABLED: bool = True
+ALERTS_DISABLED: bool = os.getenv("ALERTS_DISABLED", "true").strip().lower() in ("1", "true", "yes")
 
 # Decoupled database and configuration defaults from backend
 ALERT_MIN_PCT_INCREASE = float(os.getenv("ALERT_MIN_PCT_INCREASE", "0.03"))
-DATABASE_URL = os.getenv(
-    "DATABASE_URL",
-    "postgresql://journal:journal1@192.168.0.201:5432/trading_journal"
-)
+DATABASE_URL = os.getenv("DATABASE_URL", "")
 ALERT_MIN_TIME_COOLDOWN_MINS = int(os.getenv("ALERT_MIN_TIME_COOLDOWN_MINUTES", "2"))
 
 # Parse Redis URL

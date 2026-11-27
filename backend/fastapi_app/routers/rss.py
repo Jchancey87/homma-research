@@ -17,6 +17,7 @@ from pydantic import BaseModel
 
 from ..db import get_db
 from ..db import rss as db_rss
+from ..security import validate_external_url
 from services import rss_service
 
 log = logging.getLogger(__name__)
@@ -62,10 +63,14 @@ async def list_sources(db: asyncpg.Connection = Depends(get_db)):
 async def create_source(data: RSSSourceCreate, db: asyncpg.Connection = Depends(get_db)):
     """Add a new RSS source feed."""
     try:
+        safe_url = validate_external_url(data.feed_url)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    try:
         source_id = await db_rss.insert_rss_source(
             db,
             name=data.name,
-            feed_url=data.feed_url,
+            feed_url=safe_url,
             category=data.category,
             is_active=data.is_active
         )
@@ -78,6 +83,11 @@ async def create_source(data: RSSSourceCreate, db: asyncpg.Connection = Depends(
 async def update_source(source_id: int, data: RSSSourceUpdate, db: asyncpg.Connection = Depends(get_db)):
     """Update a feed source's configuration."""
     updates = {k: v for k, v in data.model_dump().items() if v is not None}
+    if "feed_url" in updates:
+        try:
+            updates["feed_url"] = validate_external_url(updates["feed_url"])
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
     updated = await db_rss.update_rss_source(db, source_id, updates)
     if not updated:
         raise HTTPException(status_code=404, detail="Feed source not found.")

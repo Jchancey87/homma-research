@@ -12,8 +12,9 @@ import sys
 import os
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
 import asyncpg
 
 # Ensure backend/ and the repo root (for momentum_screener) are in sys.path.
@@ -26,7 +27,7 @@ if _BACKEND_DIR not in sys.path:
 
 from .config import settings
 from .db import create_pool, close_pool, check_db_health
-from .scheduler import start_scheduler, stop_scheduler
+from .security import extract_auth_identity, requires_http_auth
 
 log = logging.getLogger(__name__)
 
@@ -36,19 +37,9 @@ log = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Startup → yield → shutdown."""
+    """Startup → yield → shutdown. Periodic jobs are unified in celery-beat."""
     log.info("[startup] Initialising asyncpg pool…")
     await create_pool()
-    log.info("[startup] Initialising reflections table…")
-    try:
-        from .db import get_pool
-        from .db.watchlist import init_reflections_table
-        async with get_pool().acquire() as conn:
-            await init_reflections_table(conn)
-    except Exception as e:
-        log.error(f"[startup] Failed to initialise reflections table: {e}")
-    log.info("[startup] Starting APScheduler…")
-    start_scheduler()
     log.info("[startup] Starting live screener background services…")
     try:
         from services.live_screener import start_auto_persist
@@ -75,8 +66,6 @@ async def lifespan(app: FastAPI):
         await stop_redis_subscriber()
     except Exception as e:
         log.error(f"[shutdown] Failed to stop WebSocket alert streamer: {e}")
-    log.info("[shutdown] Stopping APScheduler…")
-    stop_scheduler()
     log.info("[shutdown] Closing asyncpg pool…")
     await close_pool()
 
@@ -103,14 +92,38 @@ app.add_middleware(
     allow_origins=cors_origins,
     allow_origin_regex=allow_origin_regex,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-Requested-With", "Accept"],
 )
+
+@app.middleware("http")
+async def enforce_auth_middleware(request: Request, call_next):
+    client_host = request.client.host if request.client else None
+    identity, supplied = extract_auth_identity(
+        request.headers, request.query_params, client_host
+    )
+    if identity is not None:
+        request.state.auth_subject = identity.subject
+        request.state.auth_method = identity.method
+    elif requires_http_auth(request.method, request.url.path):
+        status_code = 403 if supplied else 401
+        detail = "Invalid authentication credentials" if supplied else "Authentication required"
+        headers = {"WWW-Authenticate": "Bearer"} if status_code == 401 else None
+        return JSONResponse(status_code=status_code, content={"detail": detail}, headers=headers)
+    return await call_next(request)
 
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
     response = await call_next(request)
-    response.headers["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains; preload"
+    client_host = request.client.host if request.client else None
+    forwarded_https = (
+        client_host in settings.trusted_proxy_ips
+        and request.headers.get("x-forwarded-proto", "").lower() == "https"
+    )
+    is_https = request.url.scheme == "https" or forwarded_https
+    if is_https:
+        response.headers["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains; preload"
+    response.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "origin-when-cross-origin"
@@ -156,7 +169,7 @@ app.include_router(continuation.router, prefix="/api")
 from .routers import chart as chart_router
 app.include_router(chart_router.router, prefix="/api")
 
-from .routers import analysis, alerts, strategies, rss, alert_config, rundown, ts_alerts
+from .routers import analysis, alerts, strategies, rss, alert_config, rundown, ts_alerts, health
 from .routers import market_data
 app.include_router(analysis.router, prefix="/api")
 app.include_router(alerts.router, prefix="/api")
@@ -166,15 +179,33 @@ app.include_router(rss.router, prefix="/api")
 app.include_router(alert_config.router, prefix="/api")
 app.include_router(rundown.router, prefix="/api")
 app.include_router(ts_alerts.router, prefix="/api")
+app.include_router(health.router, prefix="/api")
 
 # WebSocket alert streaming
 from .websocket_alerts import router as ws_router
 app.include_router(ws_router)
 
-# Serve static storage files (charts, screenshots)
-from fastapi.staticfiles import StaticFiles
-storage_dir = os.path.dirname(settings.storage_path)
-if os.path.exists(storage_dir):
-    app.mount("/storage", StaticFiles(directory=storage_dir), name="storage")
-else:
-    log.warning(f"Static storage directory '{storage_dir}' does not exist. Serving disabled.")
+# Serve static storage files (charts, screenshots) behind auth + allowlist + path traversal check
+_storage_root = os.path.realpath(os.path.dirname(settings.storage_path))
+_ALLOWED_STORAGE_SUBDIRS = frozenset({"charts", "screenshots"})
+_ALLOWED_STORAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".svg", ".pdf"})
+
+
+@app.get("/storage/{file_path:path}", tags=["storage"])
+async def serve_storage_file(file_path: str):
+    """Serve chart/screenshot artifacts only after auth middleware passes."""
+    if not os.path.exists(_storage_root):
+        raise HTTPException(status_code=404, detail="Storage not available")
+    rel_parts = [p for p in file_path.replace("\\", "/").split("/") if p]
+    if not rel_parts or rel_parts[0] not in _ALLOWED_STORAGE_SUBDIRS:
+        raise HTTPException(status_code=403, detail="Invalid storage path")
+    candidate = os.path.realpath(os.path.join(_storage_root, *rel_parts))
+    allowed_dir = os.path.realpath(os.path.join(_storage_root, rel_parts[0]))
+    if not candidate.startswith(allowed_dir + os.sep):
+        raise HTTPException(status_code=403, detail="Invalid storage path")
+    _, ext = os.path.splitext(candidate)
+    if ext.lower() not in _ALLOWED_STORAGE_EXTENSIONS:
+        raise HTTPException(status_code=403, detail="Disallowed file type")
+    if not os.path.isfile(candidate):
+        raise HTTPException(status_code=404, detail="File not found")
+    return FileResponse(candidate)

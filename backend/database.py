@@ -1,7 +1,58 @@
+import atexit
+import logging
 import os
+import threading
 import psycopg2
 import psycopg2.extras
+import psycopg2.pool
 from config import Config
+
+log = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# Threaded connection pool (lazy singleton for sync services / Celery workers)
+# ---------------------------------------------------------------------------
+
+_pool_lock = threading.Lock()
+_pool: psycopg2.pool.ThreadedConnectionPool | None = None
+_POOL_MIN_CONN = int(os.getenv("DB_SYNC_POOL_MIN", "1"))
+_POOL_MAX_CONN = int(os.getenv("DB_SYNC_POOL_MAX", "16"))
+
+
+def get_pool() -> psycopg2.pool.ThreadedConnectionPool:
+    """Return the lazily initialized ThreadedConnectionPool for sync DB paths."""
+    global _pool
+    if _pool is not None and not getattr(_pool, "closed", False):
+        return _pool
+    with _pool_lock:
+        if _pool is None or getattr(_pool, "closed", False):
+            _pool = psycopg2.pool.ThreadedConnectionPool(
+                minconn=_POOL_MIN_CONN,
+                maxconn=_POOL_MAX_CONN,
+                dsn=Config.DATABASE_URL,
+                cursor_factory=psycopg2.extras.RealDictCursor,
+            )
+            log.info(
+                "[database] Initialized ThreadedConnectionPool (min=%d, max=%d)",
+                _POOL_MIN_CONN,
+                _POOL_MAX_CONN,
+            )
+        return _pool
+
+
+def close_pool() -> None:
+    """Close all connections in the sync ThreadedConnectionPool."""
+    global _pool
+    with _pool_lock:
+        if _pool is not None:
+            try:
+                _pool.closeall()
+            except Exception as exc:
+                log.debug("[database] close_pool warning: %s", exc)
+            _pool = None
+
+
+atexit.register(close_pool)
 
 
 # ---------------------------------------------------------------------------
@@ -9,30 +60,39 @@ from config import Config
 # ---------------------------------------------------------------------------
 
 def get_connection():
-    """Return a psycopg2 connection with RealDictCursor as the default cursor.
+    """Return a pooled psycopg2 connection with RealDictCursor as the default cursor.
 
     Behaviour intentionally mirrors the old SQLite helper so every call-site
     that uses ``with get_connection() as conn:`` continues to work:
     - Entering the context manager returns the connection itself.
-    - Exiting commits on success, rolls back on exception.
+    - Exiting commits on success, rolls back on exception, and returns the
+      connection to the ThreadedConnectionPool (discarding broken sockets).
     - ``conn.execute(sql, params)`` returns a cursor whose rows support
       both index access (row[0]) and key access (row['col']), matching
       the old sqlite3.Row factory behaviour.
     """
-    conn = psycopg2.connect(
-        Config.DATABASE_URL,
-        cursor_factory=psycopg2.extras.RealDictCursor,
-    )
+    pool = get_pool()
+    conn = pool.getconn()
+    # Replace stale/closed pooled connections transparently
+    if getattr(conn, "closed", 0) != 0:
+        try:
+            pool.putconn(conn, close=True)
+        except Exception:
+            pass
+        conn = pool.getconn()
     conn.autocommit = False
-    return _ConnectionWrapper(conn)
+    return _ConnectionWrapper(conn, pool=pool)
 
 
 class _ConnectionWrapper:
     """Thin wrapper that adds ``.execute()`` directly on the connection object,
-    matching the sqlite3 ``conn.execute()`` shortcut."""
+    matching the sqlite3 ``conn.execute()`` shortcut, while returning pooled
+    connections cleanly on exit/close."""
 
-    def __init__(self, conn):
+    def __init__(self, conn, pool: psycopg2.pool.ThreadedConnectionPool | None = None):
         self._conn = conn
+        self._pool = pool
+        self._released = False
 
     # ---- context-manager protocol ----------------------------------------
 
@@ -40,12 +100,33 @@ class _ConnectionWrapper:
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
-        if exc_type is None:
-            self._conn.commit()
-        else:
-            self._conn.rollback()
-        self._conn.close()
+        broken = False
+        try:
+            if exc_type is None:
+                self._conn.commit()
+            else:
+                self._conn.rollback()
+        except Exception:
+            broken = True
+            raise
+        finally:
+            self._release(close_broken=broken or getattr(self._conn, "closed", 0) != 0)
         return False   # do not suppress exceptions
+
+    def _release(self, *, close_broken: bool = False) -> None:
+        if self._released:
+            return
+        self._released = True
+        if self._pool is not None and not getattr(self._pool, "closed", False):
+            try:
+                self._pool.putconn(self._conn, close=close_broken)
+                return
+            except Exception as exc:
+                log.debug("[database] putconn failed, closing directly: %s", exc)
+        try:
+            self._conn.close()
+        except Exception:
+            pass
 
     # ---- forwarded helpers ------------------------------------------------
 
@@ -67,7 +148,7 @@ class _ConnectionWrapper:
         self._conn.rollback()
 
     def close(self):
-        self._conn.close()
+        self._release(close_broken=getattr(self._conn, "closed", 0) != 0)
 
 
 # ---------------------------------------------------------------------------

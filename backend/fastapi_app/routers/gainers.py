@@ -338,6 +338,45 @@ async def gainers_heatmap(
 
 
 # ---------------------------------------------------------------------------
+# GET /gainers/edge-matrix — Closed-Loop Setup Edge Matrix
+# ---------------------------------------------------------------------------
+
+@router.get("/edge-matrix")
+async def gainers_edge_matrix(
+    days: int = Query(90, ge=7, le=365),
+    force: bool = Query(False),
+    db: asyncpg.Connection = Depends(get_db),
+):
+    """Setup Edge Matrix joining pump_classifications, daily_gainers, continuation_picks, and screener_alerts."""
+    from services.edge_analytics_service import compute_setup_edge_matrix
+    return await compute_setup_edge_matrix(db, days=days, force_refresh=force)
+
+
+# ---------------------------------------------------------------------------
+# GET /gainers/dilution-badges & POST /gainers/dilution-scan
+# ---------------------------------------------------------------------------
+
+@router.get("/dilution-badges")
+async def gainers_dilution_badges(
+    tickers: str = Query(..., description="Comma-separated ticker symbols"),
+):
+    """Fast batch lookup of cached PIPE / SEC dilution badges."""
+    from services.dilution_scanner_service import get_dilution_badges
+    syms = [t.strip().upper() for t in tickers.split(",") if t.strip()]
+    return {"badges": await asyncio.to_thread(get_dilution_badges, syms)}
+
+
+@router.post("/dilution-scan")
+async def trigger_dilution_scan(
+    limit: int = Query(20, ge=1, le=50),
+    force: bool = Query(False),
+):
+    """Scan top live gappers for PIPE 8-K, S-3 shelves, 424B5 ATMs, and toxic warrants."""
+    from services.dilution_scanner_service import scan_top_gappers_dilution
+    return await asyncio.to_thread(scan_top_gappers_dilution, limit=limit, force=force)
+
+
+# ---------------------------------------------------------------------------
 # GET /gainers/follow-through
 # ---------------------------------------------------------------------------
 

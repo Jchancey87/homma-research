@@ -173,6 +173,12 @@ def refresh_cache(force: bool = False) -> dict:
         raw_candidates = candidate_source.fetch_candidates(limit=150)
         candidate_syms = [c.get('symbol') for c in raw_candidates if c.get('symbol')]
         fundamentals = _enrich_fundamentals(candidate_syms)
+        dilution_badges = {}
+        try:
+            from services.dilution_scanner_service import get_dilution_badges
+            dilution_badges = get_dilution_badges(candidate_syms)
+        except Exception as d_err:
+            log.debug(f"[Screener] Dilution badge enrichment skipped: {d_err}")
 
         # Batch-fetch authoritative quotes from Schwab to reconcile split-adjusted prices
         all_quotes = {}
@@ -258,6 +264,7 @@ def refresh_cache(force: bool = False) -> dict:
             rvol_raw = c.get('rvol_15m')
             rvol_val = round(float(rvol_raw), 2) if (rvol_raw is not None and float(rvol_raw) > 0) else None
 
+            dbadge = dilution_badges.get(sym, {})
             gainers.append({
                 'ticker': sym,
                 'company_name': co_name,
@@ -282,6 +289,11 @@ def refresh_cache(force: bool = False) -> dict:
                 'in_watchlist': False,
                 'news_headline': c.get('news_headline'),
                 'news_fresh': c.get('news_fresh'),
+                'dilution_risk_level': dbadge.get('severity', 'NONE'),
+                'dilution_label': dbadge.get('label', ''),
+                'dilution_flags': dbadge.get('flags', []),
+                'is_pipe': bool(dbadge.get('is_pipe', False)),
+                'pipe_deal_score': dbadge.get('deal_score'),
             })
 
         gainers.sort(key=lambda x: -x['gap_pct'])
@@ -302,7 +314,13 @@ def refresh_cache(force: bool = False) -> dict:
         with ThreadPoolExecutor(max_workers=8) as executor:
             list(executor.map(_fetch_metrics, top_gainers))
 
-        return screener_cache.update_cache(top_gainers, session=session)
+        snap = screener_cache.update_cache(top_gainers, session=session)
+        try:
+            from services.redis_cache import publish_event
+            publish_event("screener:snapshots", {"type": "screener_snapshot", "data": snap})
+        except Exception:
+            pass
+        return snap
 
     except Exception as e:
         log.error(f"[Screener] refresh_cache failed: {e}")

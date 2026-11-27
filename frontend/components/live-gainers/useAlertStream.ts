@@ -45,12 +45,18 @@ let reconnectTimer: NodeJS.Timeout | null = null
 
 export const getWsUrl = () => {
   if (typeof window === 'undefined') return ''
-  if (process.env.NEXT_PUBLIC_WS_URL) return process.env.NEXT_PUBLIC_WS_URL
+  const token = process.env.NEXT_PUBLIC_API_KEY || ''
+  const suffix = token ? `?token=${encodeURIComponent(token)}` : ''
+  if (process.env.NEXT_PUBLIC_WS_URL) {
+    const base = process.env.NEXT_PUBLIC_WS_URL
+    if (!token || base.includes('token=')) return base
+    return `${base}${base.includes('?') ? '&' : '?'}token=${encodeURIComponent(token)}`
+  }
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
   if (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
-    return `${protocol}//${window.location.hostname}:5000/ws/alerts`
+    return `${protocol}//${window.location.hostname}:5000/ws/alerts${suffix}`
   }
-  return `${protocol}//${window.location.host}/ws/alerts`
+  return `${protocol}//${window.location.host}/ws/alerts${suffix}`
 }
 
 function initWs() {
@@ -154,8 +160,21 @@ export function useAlertStream(): UseAlertStreamResult {
 
   const audioChimesEnabledRef = useRef(audioChimesEnabled)
   const toastStackEnabledRef  = useRef(toastStackEnabled)
+  const globalMutedRef        = useRef(false)
   const audioCtxRef           = useRef<AudioContext | null>(null)
   const timeoutsRef           = useRef<NodeJS.Timeout[]>([])
+
+  useEffect(() => {
+    try {
+      globalMutedRef.current = localStorage.getItem('homma-alerts-muted') === 'true'
+    } catch { /* ignore */ }
+    const onMuteChanged = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ muted?: boolean }>).detail
+      globalMutedRef.current = Boolean(detail?.muted)
+    }
+    window.addEventListener('homma-alerts-mute-changed', onMuteChanged)
+    return () => window.removeEventListener('homma-alerts-mute-changed', onMuteChanged)
+  }, [])
 
   const safeTimeout = useCallback((fn: () => void, delay: number) => {
     const id = setTimeout(() => {
@@ -245,11 +264,11 @@ export function useAlertStream(): UseAlertStreamResult {
         const price     = Number(payload.price || payload.trigger_price || 0)
         const alertType = String(payload.alert_type || 'UNKNOWN')
 
-        if (audioChimesEnabledRef.current) {
+        if (audioChimesEnabledRef.current && !globalMutedRef.current) {
           playTierAudio(String(payload.priority_tier || 'Tier 3'))
         }
 
-        if (toastStackEnabledRef.current) {
+        if (toastStackEnabledRef.current && !globalMutedRef.current) {
           const id = Math.random().toString(36).substring(2, 9)
           const newToast: AlertItem = {
             id, ticker, price, alertType,

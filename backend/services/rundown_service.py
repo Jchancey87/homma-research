@@ -93,7 +93,7 @@ async def generate_and_save_rundown(
         "COALESCE(extended_change_pct, gap_pct, 0) AS extended_change_pct "
         "FROM daily_gainers WHERE date = $1 "
         "ORDER BY COALESCE(extended_change_pct, gap_pct, 0) DESC LIMIT 15",
-        date_str,
+        target_date,
     )
 
     top_gainers = [

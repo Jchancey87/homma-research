@@ -24,6 +24,21 @@ def _set_status(job_id: str, status: str, output: str = None, model_used: str = 
             "UPDATE llm_jobs SET status=%s, output=%s, model_used=%s, updated_at=%s WHERE id=%s",
             (status, output, model_used, now, job_id),
         )
+    try:
+        from services.redis_cache import publish_event
+        publish_event(
+            "llm:jobs",
+            {
+                "type": "llm_job_update",
+                "job_id": job_id,
+                "status": status,
+                "output": output,
+                "model_used": model_used,
+                "updated_at": now,
+            },
+        )
+    except Exception:
+        pass
 
 def _cache_write(ticker: str, date: str | None, report_type: str, output: str, model_used: str, job_id: str):
     now = datetime.now(timezone.utc)

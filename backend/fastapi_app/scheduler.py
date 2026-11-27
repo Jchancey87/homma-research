@@ -40,6 +40,7 @@ _scheduler = None  # module-level singleton
 def _build_scheduler():
     from apscheduler.schedulers.asyncio import AsyncIOScheduler
     from apscheduler.triggers.cron import CronTrigger
+    from apscheduler.triggers.interval import IntervalTrigger
 
     scheduler = AsyncIOScheduler(timezone="UTC")
 
@@ -133,6 +134,24 @@ def _build_scheduler():
         replace_existing=True,
     )
 
+    # ── Job 10: Scheduled Retention Pruning (rss_feed_pool 30d, llm_jobs 90d) ──
+    scheduler.add_job(
+        _db_retention_prune,
+        CronTrigger(hour=3, minute=30, timezone="UTC"),  # 3:30 AM UTC daily
+        id="db_retention_prune",
+        name="Database Retention Pruning",
+        replace_existing=True,
+    )
+
+    # ── Job 11: LLM Jobs Stuck Watchdog (>5 min → error) ─────────────────────
+    scheduler.add_job(
+        _llm_jobs_watchdog,
+        IntervalTrigger(minutes=2),
+        id="llm_jobs_watchdog",
+        name="LLM Jobs Stuck Watchdog",
+        replace_existing=True,
+    )
+
     return scheduler
 
 
@@ -188,7 +207,7 @@ async def _expire_continuation_picks() -> None:
                        deactivated_at = NOW(),
                        deactivated_reason = 'auto-expired (>3 days)'
                    WHERE is_active = TRUE
-                     AND date::date < (CURRENT_DATE - INTERVAL '3 days')::date"""
+                     AND date < (CURRENT_DATE - INTERVAL '3 days')::date"""
             )
         # result is e.g. "UPDATE 5"
         count = result.split()[-1] if result else "?"
@@ -311,16 +330,44 @@ async def _daily_market_rundown() -> None:
         log.exception("[scheduler] Daily Market Rundown generation failed: %s", exc)
 
 
+async def _db_retention_prune() -> None:
+    """Prune rss_feed_pool (>30d) and terminal llm_jobs (>90d)."""
+    log.info("[scheduler] db_retention_prune starting")
+    try:
+        from .db import get_pool
+        from services.maintenance_service import run_retention_pruning
+
+        pool = get_pool()
+        async with pool.acquire() as conn:
+            stats = await run_retention_pruning(conn, rss_days=30, llm_days=90)
+        log.info("[scheduler] db_retention_prune done — %s", stats)
+    except Exception as exc:
+        log.exception("[scheduler] db_retention_prune failed: %s", exc)
+
+
+async def _llm_jobs_watchdog() -> None:
+    """Mark llm_jobs stuck in pending/running >5 minutes as error."""
+    try:
+        from .db import get_pool
+        from services.maintenance_service import reap_stuck_llm_jobs
+
+        pool = get_pool()
+        async with pool.acquire() as conn:
+            reaped = await reap_stuck_llm_jobs(conn, timeout_minutes=5)
+        if reaped:
+            log.warning("[scheduler] llm_jobs_watchdog reaped %d stuck job(s)", reaped)
+    except Exception as exc:
+        log.exception("[scheduler] llm_jobs_watchdog failed: %s", exc)
+
+
 
 # ---------------------------------------------------------------------------
 # Public API — called from lifespan
 # ---------------------------------------------------------------------------
 
 def start_scheduler() -> None:
-    global _scheduler
-    _scheduler = _build_scheduler()
-    _scheduler.start()
-    log.info("[scheduler] APScheduler started with %d jobs", len(_scheduler.get_jobs()))
+    """Deprecated no-op: all scheduled jobs are now unified in celery-beat (fastapi_app/celery_app.py)."""
+    log.info("[scheduler] APScheduler disabled — all periodic jobs are unified in celery-beat")
 
 
 def stop_scheduler() -> None:

@@ -34,15 +34,35 @@ def _normpath_relative_to(base: str, p: str) -> str:
 
 # ── Raw env reads (the single point of access for every env var) ────────────
 
-_raw_db_url = os.getenv(
-    "DATABASE_URL",
-    "postgresql://journal:journal1@192.168.0.201:5432/trading_journal",
-)
+_raw_db_url = os.getenv("DATABASE_URL", "")
+if not _raw_db_url:
+    raise RuntimeError(
+        "DATABASE_URL environment variable must be set (e.g. in backend/.env)."
+    )
+
+def _resolve_asyncpg_ssl(raw_url: str):
+    """Derive asyncpg ``ssl`` kwarg from DB_SSL_MODE or ``?sslmode=`` query param."""
+    from urllib.parse import parse_qs, urlparse
+
+    override = os.getenv("DB_SSL_MODE", "").strip().lower()
+    if override:
+        mode = override
+    else:
+        qs = parse_qs(urlparse(raw_url).query)
+        mode = (qs.get("sslmode", ["prefer"])[0] or "prefer").strip().lower()
+
+    if mode in ("disable", "false", "0", "off"):
+        return False
+    if mode in ("allow", "prefer", "require", "verify-ca", "verify-full"):
+        return mode
+    return "prefer"
+
 asyncpg_dsn = (
     _raw_db_url
     .replace("postgresql+asyncpg://", "postgresql://")
-    .split("?")[0]   # strip ?sslmode=... — asyncpg uses ssl=False kwarg
+    .split("?")[0]   # strip ?sslmode=... — asyncpg uses ssl kwarg derived below
 )
+asyncpg_ssl = _resolve_asyncpg_ssl(_raw_db_url)
 _raw_storage = os.getenv("STORAGE_PATH", "../storage/charts")
 storage_path = _normpath_relative_to(_BASE_DIR, _raw_storage)
 
@@ -55,6 +75,7 @@ class Settings:
     # Database
     database_url: str = _raw_db_url
     asyncpg_dsn: str = asyncpg_dsn
+    asyncpg_ssl = asyncpg_ssl
 
     # Paths
     storage_path: str = storage_path
@@ -63,11 +84,32 @@ class Settings:
     app_title: str = "Homma Research API"
     app_version: str = "2.0.0"
     cors_origins: list = [
-        o.strip() for o in os.getenv("CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000,http://localhost:5000,http://127.0.0.1:5000").split(",") if o.strip()
+        o.strip() for o in os.getenv(
+            "CORS_ORIGINS",
+            "https://homma-research.homma.casa,http://localhost:3000,http://127.0.0.1:3000",
+        ).split(",") if o.strip() and o.strip() != "*"
     ]
+
+    # Defense-in-depth authentication & rate limiting
+    auth_enabled: bool = os.getenv("AUTH_ENABLED", "true").strip().lower() in ("1", "true", "yes")
+    api_auth_token: str = os.getenv("API_AUTH_TOKEN", "").strip()
+    trusted_auth_headers: list = [
+        h.strip() for h in os.getenv(
+            "TRUSTED_AUTH_HEADERS",
+            "Remote-User,X-Pangolin-User,X-Forwarded-User,X-Auth-User",
+        ).split(",") if h.strip()
+    ]
+    trusted_proxy_ips: frozenset = frozenset(
+        ip.strip() for ip in os.getenv("TRUSTED_PROXY_IPS", "127.0.0.1,::1").split(",") if ip.strip()
+    )
+    trusted_proxy_secret: str = os.getenv("TRUSTED_PROXY_SECRET", "").strip()
+    llm_rate_limit_per_min: int = int(os.getenv("LLM_RATE_LIMIT_PER_MIN", "12"))
+    llm_force_cap_per_ticker_hour: int = int(os.getenv("LLM_FORCE_CAP_PER_TICKER_HOUR", "3"))
+    llm_daily_token_budget: int = int(os.getenv("LLM_DAILY_TOKEN_BUDGET", "2000000"))
 
     # Upload limits
     max_upload_bytes: int = 10 * 1024 * 1024
+    max_csv_upload_bytes: int = 5 * 1024 * 1024
     allowed_mime_types: frozenset = frozenset({"image/png", "image/jpeg", "image/jpg", "image/webp"})
     allowed_extensions: frozenset = frozenset({"png", "jpg", "jpeg", "webp"})
 
@@ -87,17 +129,25 @@ class Settings:
     # LLM (OpenRouter / DeepSeek)
     llm_base_url: str = os.getenv("LLM_BASE_URL", "https://openrouter.ai/api/v1")
     llm_api_key: str = os.getenv("LLM_API_KEY", "")
-    llm_model: str = os.getenv("LLM_MODEL", "google/gemini-2.5-flash")
+    llm_model: str = os.getenv("LLM_MODEL", "google/gemini-3.8-flash")
+    llm_fallback_model: str = os.getenv("LLM_FALLBACK_MODEL", "google/gemini-2.5-flash")
+    llm_timeout_seconds: float = float(os.getenv("LLM_TIMEOUT_SECONDS", "45.0"))
 
     # LLM (OpenRouter / Deep Research)
     deep_llm_base_url: str = os.getenv("DEEP_LLM_BASE_URL", "https://openrouter.ai/api/v1")
     deep_llm_api_key: str = os.getenv("DEEP_LLM_API_KEY", os.getenv("DEEP_LLM_KEY", ""))
-    deep_llm_model: str = os.getenv("DEEP_LLM_MODEL", "google/gemini-2.5-flash")
+    deep_llm_model: str = os.getenv("DEEP_LLM_MODEL", "anthropic/claude-sonnet-4.6")
 
-    # Vision (Gemini / OpenAI-compatible)
-    vision_base_url: str = os.getenv("VISION_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/")
-    vision_api_key: str = os.getenv("VISION_API_KEY", os.getenv("GEMINI_API_KEY", ""))
-    vision_model: str = os.getenv("VISION_MODEL", "gemini-1.5-pro")
+    # Vision (OpenRouter / Gemini OpenAI-compatible)
+    vision_base_url: str = os.getenv(
+        "VISION_BASE_URL",
+        os.getenv("LLM_BASE_URL", "https://openrouter.ai/api/v1"),
+    )
+    vision_api_key: str = os.getenv(
+        "VISION_API_KEY",
+        os.getenv("GEMINI_API_KEY", os.getenv("LLM_API_KEY", "")),
+    )
+    vision_model: str = os.getenv("VISION_MODEL", "google/gemini-3.8-flash")
 
     # Celery
     celery_broker_url: str = os.getenv("CELERY_BROKER_URL", "redis://127.0.0.1:6379/0")
@@ -115,6 +165,7 @@ class Settings:
     telegram_chat_id: str = os.getenv("TELEGRAM_CHAT_ID", "")
 
     # Alert tuning
+    alerts_disabled: bool = os.getenv("ALERTS_DISABLED", "true").strip().lower() in ("1", "true", "yes")
     alert_min_pct_increase: float = float(os.getenv("ALERT_MIN_PCT_INCREASE", "0.03"))
     alert_min_time_cooldown_mins: int = int(os.getenv("ALERT_MIN_TIME_COOLDOWN_MINUTES", "2"))
 
@@ -142,6 +193,9 @@ class Config:
     LLM_BASE_URL = settings.llm_base_url
     LLM_API_KEY = settings.llm_api_key
     LLM_MODEL = settings.llm_model
+    LLM_FALLBACK_MODEL = settings.llm_fallback_model
+    LLM_TIMEOUT_SECONDS = settings.llm_timeout_seconds
+    LLM_DAILY_TOKEN_BUDGET = settings.llm_daily_token_budget
     DEEP_LLM_BASE_URL = settings.deep_llm_base_url
     DEEP_LLM_API_KEY = settings.deep_llm_api_key
     DEEP_LLM_MODEL = settings.deep_llm_model
@@ -177,5 +231,6 @@ class Config:
     TELEGRAM_CHAT_ID = settings.telegram_chat_id
 
     # Alert tuning
+    ALERTS_DISABLED = settings.alerts_disabled
     ALERT_MIN_PCT_INCREASE = settings.alert_min_pct_increase
     ALERT_MIN_TIME_COOLDOWN_MINS = settings.alert_min_time_cooldown_mins

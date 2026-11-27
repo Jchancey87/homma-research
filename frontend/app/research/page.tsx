@@ -1,24 +1,28 @@
 'use client'
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import {
-  Search, Loader2, AlertCircle, FileText,
+  Search, Loader2, AlertCircle, FileText, Zap,
   TrendingUp, ShieldAlert, BarChart3, CalendarDays, Landmark, History, Download,
   type LucideIcon,
 } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
 import {
   startResearch, startRiskDetection, startCatalystAnalysis, startDeepContext,
-  startPipeAnalysis, getJobStatus,
+  startPipeAnalysis, getJobStatus, streamTradePlan,
   getResearchHistory, getCachedReport, getResearchExportUrl,
   type CachedReport,
 } from '@/lib/api'
 import FeaturePanel, {
   type FeatureState, EMPTY_FEATURE,
 } from '@/components/research/FeaturePanel'
+import TradePlanView, {
+  type TradePlanViewState, EMPTY_TRADE_PLAN,
+} from '@/components/research/TradePlanView'
+import { useSharedWebSocket } from '@/components/live-gainers/useAlertStream'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
-type Tab = 'report' | 'risk' | 'catalyst' | 'context' | 'pipe' | 'history'
+type Tab = 'trade_plan' | 'report' | 'risk' | 'catalyst' | 'context' | 'pipe' | 'history'
 
 interface MainState {
   jobId:   string | null
@@ -38,46 +42,83 @@ interface CacheMeta {
 }
 const EMPTY_META: CacheMeta = { cachedAt: null, version: null, expiresAt: null, cacheId: null }
 
-
-
-
-// ── Helpers ───────────────────────────────────────────────────────────────────
-
 const EMPTY_MAIN: MainState = {
   jobId: null, loading: false, report: null, error: null, status: null, model: null,
 }
 
-
-
-// ── Feature polling hook ───────────────────────────────────────────────────────
+// ── WebSocket-driven job watcher (replaces 2.5s DB polling storm) ──────────────
 
 function useFeatureJob(
   jobId: string | null,
-  onDone:  (output: string, model: string | null)  => void,
-  onError: (msg: string)     => void,
+  onDone:  (output: string, model: string | null) => void,
+  onError: (msg: string) => void,
 ) {
+  const { connected, subscribe } = useSharedWebSocket()
+  const onDoneRef = useRef(onDone)
+  const onErrorRef = useRef(onError)
+  onDoneRef.current = onDone
+  onErrorRef.current = onError
+
   useEffect(() => {
     if (!jobId) return
-    const iv = setInterval(async () => {
-      try {
-        const job = await getJobStatus(jobId)
-        if (job.status === 'done')  { clearInterval(iv); onDone(job.output ?? '', job.model_used ?? null) }
-        if (job.status === 'error') { clearInterval(iv); onError(job.output ?? 'Error') }
-      } catch { /* keep polling */ }
-    }, 2500)
-    return () => clearInterval(iv)
-  }, [jobId]) // eslint-disable-line react-hooks/exhaustive-deps
+    let finished = false
+
+    const handleTerminal = (status: string, output?: string | null, model?: string | null) => {
+      if (finished) return
+      if (status === 'done') {
+        finished = true
+        onDoneRef.current(output ?? '', model ?? null)
+      } else if (status === 'error') {
+        finished = true
+        onErrorRef.current(output ?? 'Error')
+      }
+    }
+
+    // 1. Primary path: instant push via shared WebSocket (`llm_job_update`)
+    const unsubscribe = subscribe((msg: Record<string, unknown>) => {
+      if (msg.type === 'llm_job_update' && msg.job_id === jobId) {
+        handleTerminal(
+          String(msg.status ?? ''),
+          typeof msg.output === 'string' ? msg.output : null,
+          typeof msg.model_used === 'string' ? msg.model_used : null,
+        )
+      }
+    })
+
+    // 2. One-shot check in case job finished before WS listener mounted
+    getJobStatus(jobId)
+      .then(job => handleTerminal(job.status, job.output, job.model_used))
+      .catch(() => {})
+
+    // 3. Fallback poll ONLY when WebSocket is disconnected
+    let fallbackTimer: ReturnType<typeof setInterval> | null = null
+    if (!connected) {
+      fallbackTimer = setInterval(async () => {
+        if (finished) return
+        try {
+          const job = await getJobStatus(jobId)
+          handleTerminal(job.status, job.output, job.model_used)
+        } catch { /* retry next tick */ }
+      }, 6000)
+    }
+
+    return () => {
+      unsubscribe()
+      if (fallbackTimer) clearInterval(fallbackTimer)
+    }
+  }, [jobId, connected, subscribe])
 }
 
 // ── Tab config ────────────────────────────────────────────────────────────────
 
 const TABS: { id: Tab; label: string; icon: LucideIcon }[] = [
-  { id: 'report',   label: 'Full Report', icon: FileText },
-  { id: 'risk',     label: 'Risk',        icon: ShieldAlert },
-  { id: 'catalyst', label: 'Catalyst',    icon: TrendingUp },
-  { id: 'context',  label: 'Context',     icon: BarChart3 },
-  { id: 'pipe',     label: 'PIPE',        icon: Landmark },
-  { id: 'history',  label: 'History',     icon: History },
+  { id: 'trade_plan', label: 'AI Trade Plan', icon: Zap },
+  { id: 'report',     label: 'Full Report',   icon: FileText },
+  { id: 'risk',       label: 'Risk',          icon: ShieldAlert },
+  { id: 'catalyst',   label: 'Catalyst',      icon: TrendingUp },
+  { id: 'context',    label: 'Context',       icon: BarChart3 },
+  { id: 'pipe',       label: 'PIPE',          icon: Landmark },
+  { id: 'history',    label: 'History',       icon: History },
 ]
 
 // ── Page ──────────────────────────────────────────────────────────────────────
@@ -85,58 +126,145 @@ const TABS: { id: Tab; label: string; icon: LucideIcon }[] = [
 export default function ResearchPage() {
   const [ticker, setTicker] = useState('')
   const [date, setDate]     = useState('')
-  const [activeTab, setActiveTab] = useState<Tab>('report')
+  const [activeTab, setActiveTab] = useState<Tab>('trade_plan')
 
-  // Main report state
-  const [main, setMain] = useState<MainState>(EMPTY_MAIN)
+  // Unified 1-Click SSE Trade Plan state
+  const [tradePlan, setTradePlan] = useState<TradePlanViewState>(EMPTY_TRADE_PLAN)
+  const abortRef = useRef<AbortController | null>(null)
 
-  // Feature states
-  const [risk,     setRisk]     = useState<FeatureState>(EMPTY_FEATURE)
+  // Legacy on-demand report & sub-feature states
+  const [main, setMain]         = useState<MainState>(EMPTY_MAIN)
+  const [risk, setRisk]         = useState<FeatureState>(EMPTY_FEATURE)
   const [catalyst, setCatalyst] = useState<FeatureState>(EMPTY_FEATURE)
-  const [context,  setContext]  = useState<FeatureState>(EMPTY_FEATURE)
-  const [pipe,     setPipe]     = useState<FeatureState>(EMPTY_FEATURE)
+  const [context, setContext]   = useState<FeatureState>(EMPTY_FEATURE)
+  const [pipe, setPipe]         = useState<FeatureState>(EMPTY_FEATURE)
 
   // Cache metadata per feature
-  const [riskMeta,     setRiskMeta]     = useState<CacheMeta>(EMPTY_META)
+  const [riskMeta, setRiskMeta]         = useState<CacheMeta>(EMPTY_META)
   const [catalystMeta, setCatalystMeta] = useState<CacheMeta>(EMPTY_META)
-  const [contextMeta,  setContextMeta]  = useState<CacheMeta>(EMPTY_META)
+  const [contextMeta, setContextMeta]   = useState<CacheMeta>(EMPTY_META)
 
   // History tab
-  const [historyItems, setHistoryItems]   = useState<CachedReport[]>([])
+  const [historyItems, setHistoryItems]     = useState<CachedReport[]>([])
   const [historyLoading, setHistoryLoading] = useState(false)
   const [expandedReport, setExpandedReport] = useState<CachedReport | null>(null)
 
-  // ── Polling hooks ──────────────────────────────────────────────────────────
+  // Clean up any in-flight SSE stream on unmount
+  useEffect(() => {
+    return () => { abortRef.current?.abort() }
+  }, [])
+
+  // ── WebSocket job listeners for on-demand legacy panels ───────────────────
 
   useFeatureJob(
     main.jobId,
     (output, model) => setMain(s => ({ ...s, loading: false, report: output, model, jobId: null })),
-    (msg)    => setMain(s => ({ ...s, loading: false, error: msg,    jobId: null })),
+    (msg)           => setMain(s => ({ ...s, loading: false, error: msg, jobId: null })),
   )
   useFeatureJob(
     risk.jobId,
     (output) => setRisk(s => ({ ...s, loading: false, report: output, jobId: null })),
-    (msg)    => setRisk(s => ({ ...s, loading: false, error: msg,    jobId: null })),
+    (msg)    => setRisk(s => ({ ...s, loading: false, error: msg, jobId: null })),
   )
   useFeatureJob(
     catalyst.jobId,
     (output) => setCatalyst(s => ({ ...s, loading: false, report: output, jobId: null })),
-    (msg)    => setCatalyst(s => ({ ...s, loading: false, error: msg,    jobId: null })),
+    (msg)    => setCatalyst(s => ({ ...s, loading: false, error: msg, jobId: null })),
   )
   useFeatureJob(
     context.jobId,
     (output) => setContext(s => ({ ...s, loading: false, report: output, jobId: null })),
-    (msg)    => setContext(s => ({ ...s, loading: false, error: msg,    jobId: null })),
+    (msg)    => setContext(s => ({ ...s, loading: false, error: msg, jobId: null })),
   )
   useFeatureJob(
     pipe.jobId,
     (output) => setPipe(s => ({ ...s, loading: false, report: output, jobId: null })),
-    (msg)    => setPipe(s => ({ ...s, loading: false, error: msg,    jobId: null })),
+    (msg)    => setPipe(s => ({ ...s, loading: false, error: msg, jobId: null })),
   )
 
-  // ── Trigger individual features ────────────────────────────────────────────
+  // ── Unified 1-Click Streaming Trade Plan ──────────────────────────────────
 
-  // Helper: apply a cache-hit or job response to a feature setter
+  const runTradePlan = useCallback(async (symInput?: string, force = false) => {
+    const sym = (symInput ?? ticker).trim().toUpperCase()
+    if (!sym) return
+
+    abortRef.current?.abort()
+    const controller = new AbortController()
+    abortRef.current = controller
+
+    setActiveTab('trade_plan')
+    setTradePlan({
+      ...EMPTY_TRADE_PLAN,
+      streaming: true,
+      status: `Starting live AI Trade Plan stream for ${sym}…`,
+    })
+
+    try {
+      await streamTradePlan(
+        sym,
+        { date: date || undefined, force, signal: controller.signal },
+        {
+          onStatus: (_stage, message) => {
+            setTradePlan(s => ({ ...s, status: message }))
+          },
+          onChart: (chartUrl) => {
+            setTradePlan(s => ({ ...s, chartUrl }))
+          },
+          onToken: (text) => {
+            setTradePlan(s => ({ ...s, streamedText: s.streamedText + text }))
+          },
+          onPlan: (payload) => {
+            setTradePlan(s => ({
+              ...s,
+              streaming: false,
+              plan: payload.plan,
+              markdown: payload.markdown,
+              chartUrl: payload.chart_url ?? s.chartUrl,
+              model: payload.model_used ?? null,
+              cached: payload.cached,
+              version: payload.version ?? null,
+              cacheId: payload.cache_id ?? null,
+              createdAt: payload.created_at ?? null,
+            }))
+          },
+          onError: (message) => {
+            setTradePlan(s => ({ ...s, streaming: false, error: message }))
+          },
+          onDone: () => {
+            setTradePlan(s => ({ ...s, streaming: false }))
+          },
+        },
+      )
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError') return
+      setTradePlan(s => ({
+        ...s,
+        streaming: false,
+        error: (err as Error)?.message ?? 'Failed to stream AI Trade Plan',
+      }))
+    }
+  }, [ticker, date])
+
+  // Pre-fill from URL query parameters (?ticker=XYZ&date=YYYY-MM-DD&autorun=1)
+  const autoRanRef = useRef(false)
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const params = new URLSearchParams(window.location.search)
+    const t = params.get('ticker')?.trim().toUpperCase()
+    const d = params.get('date')?.trim()
+    const autorun = params.get('autorun') === '1'
+    if (t) setTicker(t)
+    if (d) setDate(d)
+    if (t && autorun && !autoRanRef.current) {
+      autoRanRef.current = true
+      setTimeout(() => {
+        runTradePlan(t, false)
+      }, 0)
+    }
+  }, [runTradePlan])
+
+  // ── On-demand legacy individual features ──────────────────────────────────
+
   const applyFeatureRes = (
     res: Awaited<ReturnType<typeof startRiskDetection>>,
     setState: typeof setRisk,
@@ -153,12 +281,26 @@ export default function ResearchPage() {
     }
   }
 
+  const runMainReport = useCallback(async (force = false) => {
+    const sym = ticker.trim().toUpperCase()
+    if (!sym) return
+    setMain({ ...EMPTY_MAIN, loading: true, status: 'Running deep forensic research…' })
+    try {
+      const r = await startResearch(sym, date || undefined, force)
+      if ('cached' in r && r.cached) setMain({ ...EMPTY_MAIN, loading: false, report: r.report })
+      else if ('job_id' in r) setMain(s => ({ ...s, jobId: r.job_id, status: 'AI Analyst is investigating…' }))
+    } catch {
+      setMain({ ...EMPTY_MAIN, error: 'Failed to start main report' })
+    }
+  }, [ticker, date])
+
   const runRisk = useCallback(async (force = false) => {
-    if (!ticker) return
-    setRisk({ ...EMPTY_FEATURE, loading: true, status: 'Scanning SEC filings & corporate actions\u2026' })
+    const sym = ticker.trim().toUpperCase()
+    if (!sym) return
+    setRisk({ ...EMPTY_FEATURE, loading: true, status: 'Scanning SEC filings & corporate actions…' })
     setRiskMeta(EMPTY_META)
     try {
-      const res = await startRiskDetection(ticker, force)
+      const res = await startRiskDetection(sym, force)
       applyFeatureRes(res, setRisk, setRiskMeta, 'Failed to start risk analysis')
     } catch (e) {
       const err = e as { response?: { data?: { error?: string } } }
@@ -167,11 +309,12 @@ export default function ResearchPage() {
   }, [ticker])
 
   const runCatalyst = useCallback(async (force = false) => {
-    if (!ticker) return
-    setCatalyst({ ...EMPTY_FEATURE, loading: true, status: 'Parsing news & regulatory events\u2026' })
+    const sym = ticker.trim().toUpperCase()
+    if (!sym) return
+    setCatalyst({ ...EMPTY_FEATURE, loading: true, status: 'Parsing news & regulatory events…' })
     setCatalystMeta(EMPTY_META)
     try {
-      const res = await startCatalystAnalysis(ticker, date || undefined, force)
+      const res = await startCatalystAnalysis(sym, date || undefined, force)
       applyFeatureRes(res, setCatalyst, setCatalystMeta, 'Failed to start catalyst analysis')
     } catch (e) {
       const err = e as { response?: { data?: { error?: string } } }
@@ -180,11 +323,12 @@ export default function ResearchPage() {
   }, [ticker, date])
 
   const runContext = useCallback(async (force = false) => {
-    if (!ticker) return
-    setContext({ ...EMPTY_FEATURE, loading: true, status: 'Building multi-timeframe technical picture\u2026' })
+    const sym = ticker.trim().toUpperCase()
+    if (!sym) return
+    setContext({ ...EMPTY_FEATURE, loading: true, status: 'Building multi-timeframe technical picture…' })
     setContextMeta(EMPTY_META)
     try {
-      const res = await startDeepContext(ticker, force)
+      const res = await startDeepContext(sym, force)
       applyFeatureRes(res, setContext, setContextMeta, 'Failed to start deep context')
     } catch (e) {
       const err = e as { response?: { data?: { error?: string } } }
@@ -193,10 +337,11 @@ export default function ResearchPage() {
   }, [ticker])
 
   const runPipe = useCallback(async () => {
-    if (!ticker) return
-    setPipe({ ...EMPTY_FEATURE, loading: true, status: 'Scanning SEC 8-K filings for PIPE signals\u2026' })
+    const sym = ticker.trim().toUpperCase()
+    if (!sym) return
+    setPipe({ ...EMPTY_FEATURE, loading: true, status: 'Scanning SEC 8-K filings for PIPE signals…' })
     try {
-      const res = await startPipeAnalysis(ticker, date || undefined)
+      const res = await startPipeAnalysis(sym, date || undefined)
       if ('job_id' in res) setPipe(s => ({ ...s, jobId: res.job_id }))
     } catch (e) {
       const err = e as { response?: { data?: { error?: string } } }
@@ -206,10 +351,11 @@ export default function ResearchPage() {
 
   // ── History tab loader ────────────────────────────────────────────────────
   const loadHistory = useCallback(async () => {
-    if (!ticker) return
+    const sym = ticker.trim().toUpperCase()
+    if (!sym) return
     setHistoryLoading(true)
     try {
-      const items = await getResearchHistory(ticker)
+      const items = await getResearchHistory(sym)
       setHistoryItems(items)
     } catch { /* silent */ } finally {
       setHistoryLoading(false)
@@ -220,61 +366,25 @@ export default function ResearchPage() {
     if (activeTab === 'history' && ticker) loadHistory()
   }, [activeTab, ticker, loadHistory])
 
-  // ── Main search — fires all 4 jobs in parallel ─────────────────────────────
+  // ── 1-Click Submit: runs Unified Live-Streaming AI Trade Plan ────────────
 
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault()
     const sym = ticker.trim().toUpperCase()
     if (!sym) return
-
-    setMain({ ...EMPTY_MAIN, loading: true, status: 'Gathering market data\u2026' })
-    setRisk({ ...EMPTY_FEATURE, loading: true, status: 'Scanning SEC filings & corporate actions\u2026' })
-    setCatalyst({ ...EMPTY_FEATURE, loading: true, status: 'Parsing news & regulatory events\u2026' })
-    setContext({ ...EMPTY_FEATURE, loading: true, status: 'Building multi-timeframe technical picture\u2026' })
-    setPipe({ ...EMPTY_FEATURE, loading: true, status: 'Scanning SEC 8-K filings for PIPE signals\u2026' })
+    setTicker(sym)
+    // Reset legacy panels so stale previous-ticker reports aren't shown
+    setMain(EMPTY_MAIN)
+    setRisk(EMPTY_FEATURE)
+    setCatalyst(EMPTY_FEATURE)
+    setContext(EMPTY_FEATURE)
+    setPipe(EMPTY_FEATURE)
     setRiskMeta(EMPTY_META); setCatalystMeta(EMPTY_META); setContextMeta(EMPTY_META)
-    setActiveTab('report')
-
-    try {
-      const [mainRes, riskRes, catRes, ctxRes, pipeRes] = await Promise.allSettled([
-        startResearch(sym, date || undefined),
-        startRiskDetection(sym),
-        startCatalystAnalysis(sym, date || undefined),
-        startDeepContext(sym),
-        startPipeAnalysis(sym, date || undefined),
-      ])
-
-      // Main report — no cache path yet (deep research)
-      if (mainRes.status === 'fulfilled') {
-        const r = mainRes.value
-        if ('cached' in r && r.cached) setMain({ ...EMPTY_MAIN, loading: false, report: r.report })
-        else if ('job_id' in r) setMain(s => ({ ...s, jobId: r.job_id, status: 'AI Analyst is investigating\u2026' }))
-      } else setMain({ ...EMPTY_MAIN, error: 'Failed to start main report' })
-
-      if (riskRes.status === 'fulfilled')    applyFeatureRes(riskRes.value, setRisk, setRiskMeta, 'Failed to start risk detection')
-      else setRisk({ ...EMPTY_FEATURE, error: 'Failed to start risk detection' })
-
-      if (catRes.status === 'fulfilled')     applyFeatureRes(catRes.value, setCatalyst, setCatalystMeta, 'Failed to start catalyst analysis')
-      else setCatalyst({ ...EMPTY_FEATURE, error: 'Failed to start catalyst analysis' })
-
-      if (ctxRes.status === 'fulfilled')     applyFeatureRes(ctxRes.value, setContext, setContextMeta, 'Failed to start deep context')
-      else setContext({ ...EMPTY_FEATURE, error: 'Failed to start deep context' })
-
-      if (pipeRes.status === 'fulfilled' && 'job_id' in pipeRes.value)
-        setPipe(s => ({ ...s, jobId: pipeRes.value.job_id }))
-      else setPipe({ ...EMPTY_FEATURE, error: 'Failed to start PIPE analysis' })
-
-    } catch {
-      setMain({ ...EMPTY_MAIN, error: 'Unexpected error starting research' })
-      setRisk({ ...EMPTY_FEATURE, error: 'Unexpected error' })
-      setCatalyst({ ...EMPTY_FEATURE, error: 'Unexpected error' })
-      setContext({ ...EMPTY_FEATURE, error: 'Unexpected error' })
-      setPipe({ ...EMPTY_FEATURE, error: 'Unexpected error' })
-    }
+    await runTradePlan(sym, false)
   }
 
-  const anyActive = main.loading || risk.loading || catalyst.loading || context.loading || pipe.loading
-  const anyReport = main.report || risk.report || catalyst.report || context.report || pipe.report
+  const anyActive = tradePlan.streaming || main.loading || risk.loading || catalyst.loading || context.loading || pipe.loading
+  const anyReport = !!(tradePlan.plan || tradePlan.streamedText || tradePlan.error || main.report || risk.report || catalyst.report || context.report || pipe.report)
 
   return (
     <div className="space-y-2 p-0">
@@ -284,10 +394,10 @@ export default function ResearchPage() {
         <div>
           <h1 className="font-mono text-sm font-bold text-white uppercase flex items-center gap-1.5">
             <Search size={14} className="text-[#00f0ff]" />
-            Deep Ticker Research
+            AI Trade Plan &amp; Deep Research
           </h1>
           <p className="font-mono text-[10px] text-gray-500 mt-0.5">
-            Comprehensive fundamental, technical, and risk analysis
+            1-click streaming Go/No-Go Trade Plan synthesizing Risk, Catalyst, Context, PIPE &amp; Chart Vision
           </p>
         </div>
       </div>
@@ -295,7 +405,6 @@ export default function ResearchPage() {
       {/* Search Bar */}
       <form onSubmit={handleSearch}>
         <div className="flex items-center gap-1.5 px-3 py-2 bg-[#0a0a0a] border border-[#262626]">
-          {/* Ticker input */}
           <input
             id="research-ticker-input"
             type="text"
@@ -303,10 +412,9 @@ export default function ResearchPage() {
             onChange={(e) => setTicker(e.target.value.toUpperCase())}
             placeholder="TICKER (e.g. NVDA, TSLA, GME)"
             className="flex-1 bg-black border border-[#262626] text-white font-mono text-sm px-3 py-2 focus:outline-none focus:border-[#00ff00] rounded-none [color-scheme:dark] uppercase placeholder:text-gray-700"
-            disabled={anyActive}
+            disabled={tradePlan.streaming}
           />
 
-          {/* Optional date picker */}
           <div className="relative">
             <CalendarDays size={12} className="absolute left-2 top-1/2 -translate-y-1/2 text-gray-600 pointer-events-none" />
             <input
@@ -315,50 +423,52 @@ export default function ResearchPage() {
               value={date}
               onChange={(e) => setDate(e.target.value)}
               className="bg-black border border-[#262626] text-gray-400 font-mono text-[11px] pl-7 pr-2 py-2 focus:outline-none focus:border-[#00ff00] rounded-none [color-scheme:dark] w-36"
-              disabled={anyActive}
+              disabled={tradePlan.streaming}
               title="Optional: anchor analysis to a specific trading date"
             />
           </div>
 
-          {/* Analyze button */}
           <button
             id="research-analyze-btn"
             type="submit"
-            disabled={anyActive || !ticker}
+            disabled={tradePlan.streaming || !ticker}
             className="flex items-center justify-center gap-1.5 px-4 py-2 border border-[#00ff00]/40 bg-emerald-950/20 text-[#00ff00] font-mono text-xs font-bold rounded-none transition-colors hover:bg-emerald-950/40 disabled:opacity-40 disabled:cursor-not-allowed"
           >
-            {anyActive
-              ? <Loader2 className="animate-spin text-[#00ff00]" size={13} />
-              : 'ANALYZE'}
+            {tradePlan.streaming
+              ? <><Loader2 className="animate-spin text-[#00ff00]" size={13} /> STREAMING</>
+              : <><Zap size={12} /> GENERATE TRADE PLAN</>}
           </button>
         </div>
 
         {date && (
           <p className="font-mono text-[10px] text-gray-600 px-3 pt-1">
-            Catalyst analysis anchored to <span className="text-[#00f0ff] font-mono">{date}</span>
+            Catalyst &amp; chart vision anchored to <span className="text-[#00f0ff] font-mono">{date}</span>
           </p>
         )}
       </form>
 
-      {/* Tabs — only show after at least one report has been started */}
+      {/* Tabs */}
       {anyReport || anyActive ? (
         <>
-          {/* Tab bar */}
-          <div className="flex bg-black border-b border-[#262626]">
+          <div className="flex bg-black border-b border-[#262626] overflow-x-auto">
             {TABS.map(({ id, label, icon: Icon }) => {
               const isActive = activeTab === id
               const isLoading =
-                id === 'report'   ? main.loading     :
-                id === 'risk'     ? risk.loading      :
-                id === 'catalyst' ? catalyst.loading  :
-                id === 'context'  ? context.loading   :
-                                    pipe.loading
+                id === 'trade_plan' ? tradePlan.streaming :
+                id === 'report'     ? main.loading        :
+                id === 'risk'       ? risk.loading        :
+                id === 'catalyst'   ? catalyst.loading    :
+                id === 'context'    ? context.loading     :
+                id === 'pipe'       ? pipe.loading        :
+                                      false
               const hasReport =
-                id === 'report'   ? !!main.report     :
-                id === 'risk'     ? !!risk.report      :
-                id === 'catalyst' ? !!catalyst.report  :
-                id === 'context'  ? !!context.report   :
-                                    !!pipe.report
+                id === 'trade_plan' ? !!(tradePlan.plan || tradePlan.markdown) :
+                id === 'report'     ? !!main.report                            :
+                id === 'risk'       ? !!risk.report                            :
+                id === 'catalyst'   ? !!catalyst.report                        :
+                id === 'context'    ? !!context.report                         :
+                id === 'pipe'       ? !!pipe.report                            :
+                                      false
 
               return (
                 <button
@@ -367,8 +477,8 @@ export default function ResearchPage() {
                   onClick={() => setActiveTab(id)}
                   className={
                     isActive
-                      ? 'flex items-center gap-1.5 px-4 py-2 text-[11px] font-mono font-bold text-[#00ff00] border-b-2 border-[#00ff00] bg-[#0a0a0a] -mb-px'
-                      : 'flex items-center gap-1.5 px-4 py-2 text-[11px] font-mono text-gray-500 hover:text-gray-300 transition-colors'
+                      ? 'flex items-center gap-1.5 px-4 py-2 text-[11px] font-mono font-bold text-[#00ff00] border-b-2 border-[#00ff00] bg-[#0a0a0a] -mb-px shrink-0'
+                      : 'flex items-center gap-1.5 px-4 py-2 text-[11px] font-mono text-gray-500 hover:text-gray-300 transition-colors shrink-0'
                   }
                 >
                   {isLoading
@@ -384,16 +494,37 @@ export default function ResearchPage() {
             })}
           </div>
 
-          {/* Tab panels */}
           <div>
-            {/* Full Report tab */}
+            {/* Unified AI Trade Plan tab (default) */}
+            {activeTab === 'trade_plan' && (
+              <TradePlanView
+                ticker={ticker}
+                state={tradePlan}
+                onForceRerun={() => runTradePlan(ticker, true)}
+              />
+            )}
+
+            {/* Legacy Full Report tab (on-demand) */}
             {activeTab === 'report' && (
               <div>
+                {!main.loading && !main.report && !main.error && (
+                  <div className="bg-[#050505] border border-[#262626] p-6 text-center space-y-3">
+                    <p className="font-mono text-xs text-gray-500">
+                      Run standalone Deep Research report for <span className="text-white">{ticker}</span>
+                    </p>
+                    <button
+                      onClick={() => runMainReport(false)}
+                      className="px-4 py-1.5 border border-[#00ff00]/40 bg-emerald-950/20 text-[#00ff00] font-mono text-xs font-bold hover:bg-emerald-950/40"
+                    >
+                      RUN FULL REPORT
+                    </button>
+                  </div>
+                )}
                 {main.loading && (
                   <div className="bg-emerald-950/20 border border-[#00ff00]/20 p-8 text-center space-y-3 animate-pulse rounded-none">
                     <Loader2 className="mx-auto text-[#00ff00] animate-spin" size={28} />
                     <p className="font-mono text-sm text-[#00ff00]">{main.status}</p>
-                    <p className="font-mono text-[11px] text-gray-500">Checking SEC filings, short interest, and technical levels\u2026</p>
+                    <p className="font-mono text-[11px] text-gray-500">Checking SEC filings, short interest, and technical levels…</p>
                   </div>
                 )}
                 {main.error && !main.loading && (
@@ -424,7 +555,6 @@ export default function ResearchPage() {
               </div>
             )}
 
-            {/* Risk Detection tab */}
             {activeTab === 'risk' && (
               <FeaturePanel
                 title="Risk Detection"
@@ -432,7 +562,7 @@ export default function ResearchPage() {
                 Icon={ShieldAlert}
                 accentColor="orange"
                 state={risk}
-                onTrigger={() => runRisk(true)}
+                onTrigger={() => runRisk(!!risk.report)}
                 ticker={ticker || null}
                 cachedAt={riskMeta.cachedAt}
                 version={riskMeta.version}
@@ -441,7 +571,6 @@ export default function ResearchPage() {
               />
             )}
 
-            {/* Catalyst Analysis tab */}
             {activeTab === 'catalyst' && (
               <FeaturePanel
                 title="Catalyst Analysis"
@@ -449,7 +578,7 @@ export default function ResearchPage() {
                 Icon={TrendingUp}
                 accentColor="emerald"
                 state={catalyst}
-                onTrigger={() => runCatalyst(true)}
+                onTrigger={() => runCatalyst(!!catalyst.report)}
                 ticker={ticker || null}
                 cachedAt={catalystMeta.cachedAt}
                 version={catalystMeta.version}
@@ -458,7 +587,6 @@ export default function ResearchPage() {
               />
             )}
 
-            {/* Deep Context tab */}
             {activeTab === 'context' && (
               <FeaturePanel
                 title="Deep Context"
@@ -466,7 +594,7 @@ export default function ResearchPage() {
                 Icon={BarChart3}
                 accentColor="blue"
                 state={context}
-                onTrigger={() => runContext(true)}
+                onTrigger={() => runContext(!!context.report)}
                 ticker={ticker || null}
                 cachedAt={contextMeta.cachedAt}
                 version={contextMeta.version}
@@ -475,7 +603,6 @@ export default function ResearchPage() {
               />
             )}
 
-            {/* PIPE Detection tab */}
             {activeTab === 'pipe' && (
               <FeaturePanel
                 title="PIPE Detection"
@@ -488,7 +615,6 @@ export default function ResearchPage() {
               />
             )}
 
-            {/* History tab */}
             {activeTab === 'history' && (
               <div className="space-y-2 pt-2">
                 <div className="flex items-center justify-between px-1">
@@ -505,7 +631,7 @@ export default function ResearchPage() {
                 {historyLoading ? (
                   <div className="flex items-center justify-center py-12 gap-2 border border-[#262626] bg-[#050505]">
                     <Loader2 size={14} className="animate-spin text-[#00ff00]" />
-                    <span className="font-mono text-xs text-gray-500 uppercase tracking-wider">Loading history\u2026</span>
+                    <span className="font-mono text-xs text-gray-500 uppercase tracking-wider">Loading history…</span>
                   </div>
                 ) : historyItems.length === 0 ? (
                   <div className="flex flex-col items-center justify-center py-16 gap-2 border border-[#262626] bg-[#050505]">
@@ -518,11 +644,9 @@ export default function ResearchPage() {
                       <div className="flex items-start justify-between gap-4">
                         <div className="space-y-1 flex-1 min-w-0">
                           <div className="flex items-center gap-2 flex-wrap">
-                            {/* Report type badge */}
                             <span className="px-2 py-0.5 text-[10px] font-mono font-bold bg-[#111] text-gray-500 border border-[#262626] rounded-none uppercase">
                               {item.report_type.replace('_', ' ')}
                             </span>
-                            {/* Version badge */}
                             <span className="px-2 py-0.5 text-[10px] font-mono font-bold bg-[#111] text-gray-500 border border-[#262626] rounded-none">
                               v{item.version}
                             </span>
@@ -555,10 +679,19 @@ export default function ResearchPage() {
                           </a>
                         </div>
                       </div>
-                      {/* Expanded report viewer */}
                       {expandedReport?.id === item.id && expandedReport.output && (
                         <div className="mt-2 pt-2 border-t border-[#262626] font-mono text-xs text-gray-300 leading-relaxed prose-invert">
-                          <ReactMarkdown>{expandedReport.output}</ReactMarkdown>
+                          <ReactMarkdown>
+                            {(() => {
+                              if (item.report_type === 'trade_plan') {
+                                try {
+                                  const parsed = JSON.parse(expandedReport.output)
+                                  return parsed.markdown || expandedReport.output
+                                } catch { return expandedReport.output }
+                              }
+                              return expandedReport.output
+                            })()}
+                          </ReactMarkdown>
                         </div>
                       )}
                     </div>
@@ -569,32 +702,31 @@ export default function ResearchPage() {
           </div>
         </>
       ) : (
-        /* Empty state — placeholder cards */
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
           {[
             {
+              Icon: Zap,
+              color: 'text-[#00ff00]',
+              title: 'Unified Go/No-Go Plan',
+              desc: 'Setup Grade A–F, Entry/Stop/Targets, and Bull vs Bear invalidation streamed live via SSE.',
+            },
+            {
               Icon: ShieldAlert,
               color: 'text-amber-400',
-              title: 'Risk Detection',
-              desc: 'Identifies reverse-splits, toxic financing, and high short interest traps.',
+              title: 'Dilution & PIPE Audit',
+              desc: 'S-3 shelves, 424B5 ATMs, toxic warrants, reverse splits, and 8-K PIPE toxicity scored 0–10.',
             },
             {
               Icon: TrendingUp,
-              color: 'text-[#00ff00]',
-              title: 'Catalyst Analysis',
-              desc: 'Scans recent news and SEC headlines to verify the quality of the move.',
+              color: 'text-[#00f0ff]',
+              title: 'Catalyst Quality Tier',
+              desc: 'News freshness and SEC 8-K item verification separated from no-news pumps.',
             },
             {
               Icon: BarChart3,
-              color: 'text-[#00f0ff]',
-              title: 'Deep Context',
-              desc: 'Combines technical SMA levels with fundamental EPS and float data.',
-            },
-            {
-              Icon: Landmark,
-              color: 'text-gray-400',
-              title: 'PIPE Detection',
-              desc: 'Scans 8-K filings for private placement signals and classifies deals as favorable or toxic.',
+              color: 'text-violet-400',
+              title: 'Multimodal Chart Vision',
+              desc: '4-panel intraday chart synthesized directly alongside technical levels and journal history.',
             },
           ].map(({ Icon, color, title, desc }) => (
             <div key={title} className="bg-[#050505] border border-[#262626] p-3 space-y-2 rounded-none">

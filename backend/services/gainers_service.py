@@ -8,6 +8,8 @@ Follows RFC-001 thin router rules.
 from typing import Dict, List, Optional
 import asyncpg
 
+from fastapi_app.db.core import coerce_date
+
 
 async def get_float_buckets_service(db: asyncpg.Pool, target_date: str) -> List[dict]:
     query = """
@@ -28,7 +30,7 @@ async def get_float_buckets_service(db: asyncpg.Pool, target_date: str) -> List[
         GROUP BY bucket
         ORDER BY MIN(float_shares) ASC NULLS LAST;
     """
-    rows = await db.fetch(query, target_date)
+    rows = await db.fetch(query, coerce_date(target_date))
     return [dict(r) for r in rows]
 
 

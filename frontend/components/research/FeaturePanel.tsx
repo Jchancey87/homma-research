@@ -1,8 +1,6 @@
 'use client'
-import { useEffect, useRef } from 'react'
 import { Loader2, AlertCircle, RefreshCw, Clock, Download, type LucideIcon } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
-import { getJobStatus } from '@/lib/api'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -99,25 +97,6 @@ export default function FeaturePanel({
     const min = Math.floor((ms % 3_600_000) / 60_000)
     return hrs > 0 ? `${hrs}h ago` : `${min}m ago`
   })()
-
-  // Poll for job completion
-  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
-
-  useEffect(() => {
-    if (!state.jobId || !state.loading) {
-      if (intervalRef.current) clearInterval(intervalRef.current)
-      return
-    }
-    intervalRef.current = setInterval(async () => {
-      try {
-        const job = await getJobStatus(state.jobId!)
-        if (job.status === 'done' || job.status === 'error') {
-          if (intervalRef.current) clearInterval(intervalRef.current)
-        }
-      } catch { /* parent handles via its own polling */ }
-    }, 2000)
-    return () => { if (intervalRef.current) clearInterval(intervalRef.current) }
-  }, [state.jobId, state.loading])
 
   return (
     <div className={`rounded-2xl border ${state.loading ? `${c.border} ${c.bg}` : 'border-gray-800 bg-gray-900/60'} overflow-hidden transition-all duration-500`}>

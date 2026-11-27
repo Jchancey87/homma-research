@@ -13,7 +13,11 @@ import {
   EconomicEvent,
   MomentumBreadthData,
   CommandSummaryData,
+  IntegrationHealth,
 } from './types'
+
+export const getIntegrationHealth = () =>
+  api.get<IntegrationHealth>('/api/health/integrations').then(r => r.data)
 
 export const getMarketSession = () =>
   api.get<{ session: string; session_label: string }>('/api/market/session').then(r => r.data)

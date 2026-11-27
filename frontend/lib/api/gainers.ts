@@ -91,3 +91,74 @@ export const getSectorRotation = () =>
 
 export const getPipeScan = (date: string) =>
   api.get<PipeScanResult[]>('/api/gainers/pipe-scan', { params: { date } }).then(r => r.data)
+
+export interface EdgeMatrixStats {
+  samples: number
+  win_rate_pct: number | null
+  avg_mfe_15m_pct: number | null
+  avg_mae_15m_pct: number | null
+  d1_continuation_rate_pct: number | null
+  avg_gap_pct: number | null
+}
+
+export interface EdgeMatrixFloatCatalystRow extends EdgeMatrixStats {
+  float_category: string
+  catalyst_tier: string
+}
+
+export interface EdgeMatrixRvolRow extends EdgeMatrixStats {
+  rvol_bucket: string
+}
+
+export interface EdgeMatrixTodRow extends EdgeMatrixStats {
+  time_of_day: string
+}
+
+export interface EdgeMatrixReflection {
+  date: string
+  reflection_text: string
+  lessons_json?: {
+    avoid_sectors?: string[]
+    max_float?: number
+    key_takeaways?: string[]
+  }
+}
+
+export interface EdgeMatrixData {
+  days: number
+  total_samples: number
+  generated_at: string
+  by_float_catalyst: EdgeMatrixFloatCatalystRow[]
+  by_rvol: EdgeMatrixRvolRow[]
+  by_time_of_day: EdgeMatrixTodRow[]
+  top_edges: EdgeMatrixFloatCatalystRow[]
+  recent_reflections: EdgeMatrixReflection[]
+}
+
+export interface DilutionBadge {
+  ticker: string
+  has_dilution_risk: boolean
+  severity: 'HIGH' | 'MEDIUM' | 'NONE'
+  label: string
+  flags: string[]
+  forms: string[]
+  is_pipe: boolean
+  deal_score: number | null
+  filing_date: string | null
+  filing_url: string | null
+}
+
+export const getEdgeMatrix = (days = 90, force = false) =>
+  api.get<EdgeMatrixData>('/api/gainers/edge-matrix', { params: { days, force } }).then(r => r.data)
+
+export const getDilutionBadges = (tickers: string[]) =>
+  api.get<{ badges: Record<string, DilutionBadge> }>('/api/gainers/dilution-badges', {
+    params: { tickers: tickers.join(',') },
+  }).then(r => r.data.badges)
+
+export const triggerDilutionScan = (limit = 20, force = false) =>
+  api.post<{ date: string; scanned: number; flagged: number; badges: Record<string, DilutionBadge> }>(
+    '/api/gainers/dilution-scan',
+    null,
+    { params: { limit, force } },
+  ).then(r => r.data)

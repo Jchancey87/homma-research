@@ -20,5 +20,6 @@ from fastapi_app.db.core import (   # noqa: F401
     get_db,
     row_to_dict,
     rows_to_list,
+    coerce_date,
     check_db_health,
 )

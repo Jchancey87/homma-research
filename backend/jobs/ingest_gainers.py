@@ -136,20 +136,46 @@ def _get_polygon_snapshot() -> list[dict]:
     return snaps[:POLYGON_SNAPSHOT_LIMIT]
 
 
+def _safe_float(val) -> float | None:
+    """Convert a value to a finite float or None."""
+    if val is None:
+        return None
+    try:
+        import math
+        f = float(val)
+        if math.isnan(f) or math.isinf(f):
+            return None
+        return f
+    except (TypeError, ValueError):
+        return None
+
+
 def _get_polygon_grouped_daily(target_date: str) -> dict[str, dict]:
     """Fetch all US equity bars for a given date from Polygon Grouped Daily API."""
     key = os.getenv('POLYGON_API_KEY')
     if not key:
         return {}
-    try:
-        import httpx
-        url = f'https://api.polygon.io/v2/aggs/grouped/locale/us/market/stocks/{target_date}?adjusted=true&apiKey={key}'
-        resp = httpx.get(url, timeout=15.0)
-        if resp.status_code == 200:
-            data = resp.json()
-            return {item['T']: item for item in data.get('results', []) if 'T' in item}
-    except Exception as e:
-        log.warning(f"Polygon grouped daily fetch failed for {target_date}: {e}")
+    import time as time_mod
+    import httpx
+    url = f'https://api.polygon.io/v2/aggs/grouped/locale/us/market/stocks/{target_date}?adjusted=true&apiKey={key}'
+    for attempt in range(1, 4):
+        try:
+            resp = httpx.get(url, timeout=20.0)
+            if resp.status_code == 200:
+                data = resp.json()
+                return {item['T']: item for item in data.get('results', []) if 'T' in item}
+            if resp.status_code == 429 or resp.status_code >= 500:
+                log.warning(f"Polygon grouped daily HTTP {resp.status_code} for {target_date} (attempt {attempt}/3)")
+                if attempt < 3:
+                    time_mod.sleep(15.0 * attempt)
+                    continue
+            else:
+                log.warning(f"Polygon grouped daily HTTP {resp.status_code} for {target_date}")
+                break
+        except Exception as e:
+            log.warning(f"Polygon grouped daily fetch failed for {target_date} (attempt {attempt}/3): {e}")
+            if attempt < 3:
+                time_mod.sleep(5.0 * attempt)
     return {}
 
 
@@ -478,24 +504,26 @@ def _enrich_metrics(ticker: str, target_date: str) -> dict:
         if min_candles:
             df_min = pd.DataFrame(min_candles)
             if not df_min.empty:
-                df_min['dt'] = df_min['datetime'].apply(lambda ts: datetime.fromtimestamp(ts / 1000.0, tz=dt_module.timezone.utc).astimezone(dt_module.timezone(dt_module.timedelta(hours=-4))))
-                
+                df_min['dt'] = df_min['datetime'].apply(lambda ts: datetime.fromtimestamp(ts / 1000.0, tz=dt_module.timezone.utc).astimezone(EASTERN_TZ))
+                df_min = df_min[df_min['dt'].dt.strftime('%Y-%m-%d') == target_date]
+
                 pre_df = df_min[df_min['dt'].dt.time < dt_module.time(9, 30)]
                 reg_df = df_min[(df_min['dt'].dt.time >= dt_module.time(9, 30)) & (df_min['dt'].dt.time <= dt_module.time(16, 0))]
-                
+
                 if not pre_df.empty:
-                    metrics['premarket_high'] = float(pre_df['high'].max())
-                    metrics['premarket_low'] = float(pre_df['low'].min())
-                    metrics['premarket_volume'] = float(pre_df['volume'].sum())
-                    
+                    metrics['premarket_high'] = _safe_float(pre_df['high'].max())
+                    metrics['premarket_low'] = _safe_float(pre_df['low'].min())
+                    metrics['premarket_volume'] = _safe_float(pre_df['volume'].sum())
+
                 if not reg_df.empty:
+                    reg_df = reg_df.copy()
                     reg_df['typical_price'] = (reg_df['high'] + reg_df['low'] + reg_df['close']) / 3
                     total_vp = (reg_df['typical_price'] * reg_df['volume']).sum()
                     total_v = reg_df['volume'].sum()
                     vwap_val = total_vp / total_v if total_v > 0 else None
                     if vwap_val:
                         above_vwap_count = (reg_df['close'] > vwap_val).sum()
-                        metrics['pct_above_vwap'] = float(above_vwap_count / len(reg_df))
+                        metrics['pct_above_vwap'] = _safe_float(above_vwap_count / len(reg_df))
     except Exception as e:
         log.warning(f"[{ticker}] failed to enrich 1-min metrics: {e}")
         
@@ -505,20 +533,27 @@ def _enrich_metrics(ticker: str, target_date: str) -> dict:
         if daily_candles:
             df_daily = pd.DataFrame(daily_candles)
             if not df_daily.empty:
-                df_daily['prev_close'] = df_daily['close'].shift(1)
-                df_daily['h_l'] = df_daily['high'] - df_daily['low']
-                df_daily['h_pc'] = (df_daily['high'] - df_daily['prev_close']).abs()
-                df_daily['l_pc'] = (df_daily['low'] - df_daily['prev_close']).abs()
-                df_daily['tr'] = df_daily[['h_l', 'h_pc', 'l_pc']].max(axis=1)
-                
-                df_daily['atr_14'] = df_daily['tr'].rolling(window=14).mean()
-                df_daily['sma_20'] = df_daily['close'].rolling(window=20).mean()
-                df_daily['sma_50'] = df_daily['close'].rolling(window=50).mean()
-                
-                latest = df_daily.iloc[-1]
-                metrics['atr_14'] = float(latest['atr_14']) if not pd.isna(latest['atr_14']) else None
-                metrics['sma_20'] = float(latest['sma_20']) if not pd.isna(latest['sma_20']) else None
-                metrics['sma_50'] = float(latest['sma_50']) if not pd.isna(latest['sma_50']) else None
+                if 'datetime' in df_daily.columns:
+                    df_daily['date_str'] = df_daily['datetime'].apply(
+                        lambda ts: datetime.fromtimestamp(ts / 1000.0, tz=dt_module.timezone.utc).astimezone(EASTERN_TZ).strftime('%Y-%m-%d')
+                    )
+                    df_daily = df_daily[df_daily['date_str'] <= target_date]
+                if not df_daily.empty:
+                    df_daily = df_daily.copy()
+                    df_daily['prev_close'] = df_daily['close'].shift(1)
+                    df_daily['h_l'] = df_daily['high'] - df_daily['low']
+                    df_daily['h_pc'] = (df_daily['high'] - df_daily['prev_close']).abs()
+                    df_daily['l_pc'] = (df_daily['low'] - df_daily['prev_close']).abs()
+                    df_daily['tr'] = df_daily[['h_l', 'h_pc', 'l_pc']].max(axis=1)
+
+                    df_daily['atr_14'] = df_daily['tr'].rolling(window=14).mean()
+                    df_daily['sma_20'] = df_daily['close'].rolling(window=20).mean()
+                    df_daily['sma_50'] = df_daily['close'].rolling(window=50).mean()
+
+                    latest = df_daily.iloc[-1]
+                    metrics['atr_14'] = _safe_float(latest['atr_14'])
+                    metrics['sma_20'] = _safe_float(latest['sma_20'])
+                    metrics['sma_50'] = _safe_float(latest['sma_50'])
     except Exception as e:
         log.warning(f"[{ticker}] failed to enrich daily indicators: {e}")
         

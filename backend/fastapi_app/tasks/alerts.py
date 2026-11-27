@@ -20,7 +20,7 @@ logger = get_task_logger(__name__)
 # ── Kill switch ────────────────────────────────────────────────────────────
 # Set to True to disable all alert dispatch (Telegram + Redis broadcast).
 # Flip to False to re-enable when the new import-based system is ready.
-ALERTS_DISABLED: bool = True
+ALERTS_DISABLED: bool = settings.alerts_disabled
 
 
 def send_telegram_message(message: str) -> bool:

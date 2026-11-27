@@ -3,7 +3,7 @@ import os
 import asyncpg
 from datetime import datetime, timedelta
 
-DATABASE_URL = "postgresql://journal:journal1@192.168.0.201:5432/trading_journal?sslmode=disable"
+DATABASE_URL = os.environ["DATABASE_URL"]
 
 async def main():
     conn = await asyncpg.connect(DATABASE_URL)

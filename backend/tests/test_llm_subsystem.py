@@ -77,3 +77,50 @@ def test_continuation_analyzer():
     report, model = analyzer.analyze_gainer_continuation("2026-07-26", gainers)
     assert "AAPL" in report
     mock_transport.chat.assert_called()
+
+
+def test_transport_retries_on_transient_error():
+    """Verify LLMTransport retries transient errors with backoff and returns response."""
+    from unittest.mock import patch
+
+    mock_client = MagicMock()
+    ok_resp = MagicMock()
+    ok_resp.choices = [MagicMock(message=MagicMock(content="RECOVERED"))]
+    ok_resp.usage = MagicMock(prompt_tokens=12, completion_tokens=4)
+
+    mock_client.chat.completions.create.side_effect = [
+        RuntimeError("429 rate limit exceeded"),
+        ok_resp,
+    ]
+
+    transport = LLMTransport(client=mock_client, max_retries=2, retry_base_delay=0.01)
+    with patch("backend.llm.transport.time.sleep") as mock_sleep:
+        out = transport.chat("hello", model_tier="fast")
+
+    assert out == "RECOVERED"
+    assert mock_client.chat.completions.create.call_count == 2
+    mock_sleep.assert_called_once()
+
+
+def test_transport_falls_back_when_primary_model_fails():
+    """Verify LLMTransport falls back to Config.LLM_FALLBACK_MODEL when primary model fails."""
+    from unittest.mock import patch
+
+    mock_client = MagicMock()
+    mock_deep = MagicMock()
+    fallback_resp = MagicMock()
+    fallback_resp.choices = [MagicMock(message=MagicMock(content="FALLBACK_OK"))]
+    fallback_resp.usage = MagicMock(prompt_tokens=20, completion_tokens=8)
+
+    mock_deep.chat.completions.create.side_effect = RuntimeError("model unavailable")
+    mock_client.chat.completions.create.return_value = fallback_resp
+
+    transport = LLMTransport(client=mock_client, deep_client=mock_deep, max_retries=0)
+    with patch("backend.llm.transport.Config.DEEP_LLM_API_KEY", "test_key"), \
+         patch("backend.llm.transport.Config.DEEP_LLM_MODEL", "anthropic/claude-sonnet-4.6"), \
+         patch("backend.llm.transport.Config.LLM_FALLBACK_MODEL", "google/gemini-2.5-flash"):
+        out = transport.chat("analyze AAPL", model_tier="deep")
+
+    assert out == "FALLBACK_OK"
+    call_kwargs = mock_client.chat.completions.create.call_args.kwargs
+    assert call_kwargs["model"] == "google/gemini-2.5-flash"

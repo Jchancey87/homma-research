@@ -24,6 +24,8 @@ from typing import Optional
 
 import asyncpg
 
+from .core import coerce_date
+
 
 # ---------------------------------------------------------------------------
 # Reads
@@ -94,7 +96,7 @@ async def insert_pick(
            (ticker, date, reason, gap_pct, float_shares, rvol_15m, sector, rank, created_at)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
            ON CONFLICT (ticker, date) DO NOTHING""",
-        ticker, date, reason, gap_pct, float_shares, rvol_15m, sector, rank, created_at,
+        ticker, coerce_date(date), reason, gap_pct, float_shares, rvol_15m, sector, rank, created_at,
     )
     # asyncpg returns "INSERT 0 <n>"; a duplicate returns "INSERT 0 0".
     parts = result.split()

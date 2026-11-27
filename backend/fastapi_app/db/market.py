@@ -21,6 +21,8 @@ from typing import Optional
 
 import asyncpg
 
+from .core import coerce_date
+
 
 # ---------------------------------------------------------------------------
 # daily_gainers — used for the momentum-breadth DB fallback
@@ -49,7 +51,7 @@ async def top_rvol_float_on_date(
     the caller is expected to filter out None values when aggregating.
     """
     conditions = ["date = $1"]
-    params: list = [target_date]
+    params: list = [coerce_date(target_date)]
 
     if min_price is not None and max_price is not None:
         conditions.append("close_price BETWEEN $2 AND $3")

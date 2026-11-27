@@ -32,17 +32,19 @@ from backend.services.pattern_detector import (
     detect_vwap_reclaim,
 )
 from backend.llm.transport import LLMTransport
+from backend.llm.sanitizer import with_injection_guardrail, wrap_untrusted
+from backend.services.redis_cache import delete_prefix, get_json, set_json
 
 log = logging.getLogger(__name__)
 
-# In-memory TTL cache: {ticker: (timestamp, result_dict)}
-_TAPE_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
-CACHE_TTL_SECONDS = 15.0
+# Redis-backed TTL cache (with bounded in-memory fallback when Redis is unreachable)
+_TAPE_CACHE_PREFIX = "tape:coach:"
+CACHE_TTL_SECONDS = 15
 
 
 def clear_tape_cache() -> None:
-    """Clear in-memory tape coach cache."""
-    _TAPE_CACHE.clear()
+    """Clear tape coach cache entries (Redis + fallback)."""
+    delete_prefix(_TAPE_CACHE_PREFIX)
 
 
 def calculate_psych_wall(price: float) -> Tuple[float, int, float]:
@@ -271,15 +273,22 @@ def generate_ai_coach_callout(
     if transport is None:
         transport = LLMTransport()
 
-    system_prompt = (
+    system_prompt = with_injection_guardrail(
         "You are an elite, rapid-fire small-cap momentum tape reading coach (in the style of Ross Cameron / Warrior Trading).\n"
-        "Given the 1-minute price action, volume metrics, 9-EMA distance, and psychological walls, provide:\n"
-        "1. 'callout': A 1-2 sentence real-time tactical commentary spoken directly to the trader. Be concise, urgent, and punchy. Mention key price levels, volume, and what to watch for.\n"
+        "Given the 1-minute price action, volume metrics, 9-EMA distance, psychological walls, and the trader's own historical journal edge metrics, provide:\n"
+        "1. 'callout': A 1-2 sentence real-time tactical commentary spoken directly to the trader. Be concise, urgent, and punchy. Mention key price levels, volume, and cite historical edge/guardrails if relevant.\n"
         "2. 'actionable_play': A crisp, 1-sentence trade action (e.g. Entry trigger, stop-loss reference).\n"
         "Respond ONLY with a valid JSON object matching: {\"callout\": \"...\", \"actionable_play\": \"...\"}"
     )
 
-    user_prompt = (
+    journal_edge_block = ""
+    try:
+        from services.edge_analytics_service import build_grounded_journal_memory_sync
+        journal_edge_block = build_grounded_journal_memory_sync()
+    except Exception:
+        journal_edge_block = ""
+
+    tape_block = (
         f"Ticker: {ticker}\n"
         f"Current Price: ${metrics['last_price']:.2f}\n"
         f"1-Minute 9 EMA: ${metrics['ema9']:.2f} (Distance: {metrics['dist_to_ema9_pct']:+.1f}%)\n"
@@ -291,6 +300,8 @@ def generate_ai_coach_callout(
         f"Classified Setup: {setup_label} ({urgency} Urgency)\n"
         f"Tape Velocity: {metrics.get('tape_velocity')}\n"
     )
+    edge_section = f"\n\nTrader's Historical Journal Edge:\n{journal_edge_block}" if journal_edge_block else ""
+    user_prompt = wrap_untrusted("untrusted_tape_data", tape_block, max_chars=4000) + edge_section
 
     try:
         raw = transport.chat(
@@ -331,11 +342,11 @@ def get_tape_coach_analysis(
     Cached for CACHE_TTL_SECONDS.
     """
     ticker = normalize_ticker(ticker)
-    now_ts = time.time()
+    cache_key = f"{_TAPE_CACHE_PREFIX}{ticker}"
 
-    if not force_refresh and ticker in _TAPE_CACHE:
-        cache_time, cached_payload = _TAPE_CACHE[ticker]
-        if (now_ts - cache_time) < CACHE_TTL_SECONDS:
+    if not force_refresh:
+        cached_payload = get_json(cache_key)
+        if isinstance(cached_payload, dict):
             return cached_payload
 
     # If candles are not supplied, attempt fetching via digest_chart_service or fallback
@@ -385,5 +396,5 @@ def get_tape_coach_analysis(
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }
 
-    _TAPE_CACHE[ticker] = (now_ts, payload)
+    set_json(cache_key, payload, CACHE_TTL_SECONDS)
     return payload

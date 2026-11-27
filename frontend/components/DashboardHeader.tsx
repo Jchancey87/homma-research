@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { ArrowRight, RefreshCw, Clock } from 'lucide-react'
 import { getLiveGainers } from '@/lib/api'
+import { useSharedWebSocket } from './live-gainers/useAlertStream'
 
 // Helper to format ISO fetched_at string to ET time string (HH:MM:SS)
 function formatTimeET(isoString: string | number | null): string {
@@ -111,7 +112,20 @@ export default function DashboardHeader({
     return () => clearInterval(interval)
   }, [])
 
-  // Poll live gainers endpoint for market state and data freshness
+  const { connected: wsConnected, subscribe } = useSharedWebSocket()
+
+  // Receive live market session & freshness updates over shared WebSocket; fall back to REST poll only if WS is down
+  useEffect(() => {
+    const unsubscribe = subscribe((msg: Record<string, unknown>) => {
+      if (msg.type === 'screener_snapshot' && msg.data && typeof msg.data === 'object') {
+        const snap = msg.data as { session?: MarketSessionState; fetched_at?: string }
+        if (snap.session) setSessionState(snap.session)
+        if (snap.fetched_at) setFetchedAt(snap.fetched_at)
+      }
+    })
+    return () => { unsubscribe() }
+  }, [subscribe])
+
   useEffect(() => {
     const fetchMarketState = async () => {
       try {
@@ -126,10 +140,10 @@ export default function DashboardHeader({
     }
 
     fetchMarketState()
-    // Poll every 30 seconds to keep market session indicator fresh
+    if (wsConnected) return
     const pollInterval = setInterval(fetchMarketState, 30000)
     return () => clearInterval(pollInterval)
-  }, [])
+  }, [wsConnected])
 
   // Map session state to color classes and status text
   let statusText = 'MARKET CLOSED'

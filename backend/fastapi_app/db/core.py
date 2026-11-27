@@ -11,7 +11,8 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
-from typing import AsyncGenerator
+from datetime import date, datetime
+from typing import AsyncGenerator, Optional, Union
 
 import asyncpg
 
@@ -27,13 +28,27 @@ _pool: asyncpg.Pool | None = None
 # Pool lifecycle
 # ---------------------------------------------------------------------------
 
+def _redact_dsn(dsn: str) -> str:
+    """Mask password in DSN before writing to logs."""
+    from urllib.parse import urlsplit, urlunsplit
+
+    parts = urlsplit(dsn)
+    if parts.password:
+        host = parts.hostname or ""
+        port = f":{parts.port}" if parts.port else ""
+        user = parts.username or ""
+        netloc = f"{user}:***@{host}{port}"
+        return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+    return dsn
+
+
 async def create_pool() -> None:
     """Create the asyncpg connection pool.  Call once at startup."""
     global _pool
-    log.info("[db] Creating asyncpg pool → %s", settings.asyncpg_dsn)
+    log.info("[db] Creating asyncpg pool → %s (ssl=%s)", _redact_dsn(settings.asyncpg_dsn), settings.asyncpg_ssl)
     _pool = await asyncpg.create_pool(
         dsn=settings.asyncpg_dsn,
-        ssl=False,
+        ssl=settings.asyncpg_ssl,
         min_size=2,
         max_size=10,
         command_timeout=30,
@@ -88,6 +103,20 @@ def row_to_dict(record: asyncpg.Record | None) -> dict | None:
 def rows_to_list(records: list[asyncpg.Record]) -> list[dict]:
     """Convert a list of asyncpg Records to a list of plain dicts."""
     return [dict(r) for r in records]
+
+
+def coerce_date(value: Optional[Union[str, date, datetime]]) -> Optional[date]:
+    """Coerce YYYY-MM-DD strings, datetimes, or dates into a ``datetime.date`` for asyncpg DATE columns."""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    s = str(value).strip()
+    if not s:
+        return None
+    return date.fromisoformat(s[:10])
 
 
 # ---------------------------------------------------------------------------

@@ -3,8 +3,8 @@
 
 CREATE TABLE IF NOT EXISTS daily_gainers (
     id                  SERIAL PRIMARY KEY,
-    date                TEXT    NOT NULL,
-    ticker              TEXT    NOT NULL,
+    date                DATE    NOT NULL,
+    ticker              TEXT    NOT NULL CHECK (ticker = UPPER(TRIM(ticker))),
     gap_pct             DOUBLE PRECISION,
     float_shares        DOUBLE PRECISION,
     rvol_15m            DOUBLE PRECISION,
@@ -71,7 +71,7 @@ CREATE INDEX IF NOT EXISTS idx_gainers_ticker ON daily_gainers(ticker);
 CREATE TABLE IF NOT EXISTS chart_captures (
     id                  SERIAL PRIMARY KEY,
     ticker              TEXT    NOT NULL,
-    capture_date        TEXT    NOT NULL,
+    capture_date        DATE    NOT NULL,
     timeframe           TEXT,
     image_path          TEXT    NOT NULL,
     setup_type          TEXT,
@@ -110,6 +110,8 @@ CREATE TABLE IF NOT EXISTS llm_jobs (
     created_at TIMESTAMPTZ DEFAULT NOW(),
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
+
+CREATE INDEX IF NOT EXISTS idx_llm_jobs_status_updated ON llm_jobs(status, updated_at);
 
 CREATE TABLE IF NOT EXISTS watchlist_groups (
     id          SERIAL PRIMARY KEY,
@@ -155,7 +157,7 @@ CREATE INDEX IF NOT EXISTS idx_watchlist_ticker ON watchlist(ticker);
 CREATE TABLE IF NOT EXISTS continuation_picks (
     id              SERIAL PRIMARY KEY,
     ticker          TEXT    NOT NULL,
-    date            TEXT    NOT NULL,        -- YYYY-MM-DD date of the nightly report
+    date            DATE    NOT NULL,        -- YYYY-MM-DD date of the nightly report
     reason          TEXT,                    -- one-sentence LLM rationale
     gap_pct         DOUBLE PRECISION,        -- gap% on the date of pick
     float_shares    DOUBLE PRECISION,        -- float on the date of pick
@@ -204,7 +206,7 @@ CREATE INDEX IF NOT EXISTS idx_cont_picks_ticker ON continuation_picks(ticker);
 CREATE TABLE IF NOT EXISTS observations (
     id              SERIAL PRIMARY KEY,
     ticker          TEXT    NOT NULL,
-    date            TEXT    NOT NULL,        -- YYYY-MM-DD (trading date being referenced)
+    date            DATE    NOT NULL,        -- YYYY-MM-DD (trading date being referenced)
     title           TEXT,
     body            TEXT    NOT NULL,        -- markdown
     sentiment       TEXT    DEFAULT 'neutral' CHECK(sentiment IN ('bullish','bearish','neutral')),
@@ -248,7 +250,7 @@ CREATE INDEX IF NOT EXISTS idx_pipe_is_pipe ON pipe_filings(is_pipe);
 CREATE TABLE IF NOT EXISTS research_cache (
     id          SERIAL PRIMARY KEY,
     ticker      TEXT    NOT NULL,
-    date        TEXT,                         -- YYYY-MM-DD anchor date (null for non-date analyses)
+    date        DATE,                         -- YYYY-MM-DD anchor date (null for non-date analyses)
     report_type TEXT    NOT NULL,             -- risk | catalyst | context | deep_research | pipe
     version     INTEGER NOT NULL DEFAULT 1,  -- auto-incremented per ticker+date+type on insert
     output      TEXT    NOT NULL,             -- full markdown report
@@ -335,6 +337,7 @@ CREATE TABLE IF NOT EXISTS rss_feed_pool (
 );
 
 CREATE INDEX IF NOT EXISTS idx_feed_pool_status ON rss_feed_pool(status);
+CREATE INDEX IF NOT EXISTS idx_feed_pool_status_published ON rss_feed_pool(status, published_at DESC);
 CREATE INDEX IF NOT EXISTS idx_feed_pool_tickers ON rss_feed_pool USING GIN(detected_tickers);
 
 CREATE TABLE IF NOT EXISTS curated_rss_items (

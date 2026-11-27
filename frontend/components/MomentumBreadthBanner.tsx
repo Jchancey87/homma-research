@@ -3,12 +3,14 @@
 import { useEffect, useState, useCallback } from 'react'
 import { getMomentumBreadth, MomentumBreadthData } from '@/lib/api'
 import { Activity, Gauge, Layers, AlertOctagon, RefreshCw } from 'lucide-react'
+import { useSharedWebSocket } from './live-gainers/useAlertStream'
 
 export default function MomentumBreadthBanner() {
   const [data, setData] = useState<MomentumBreadthData | null>(null)
   const [loading, setLoading] = useState(true)
   const [priceFilterEnabled, setPriceFilterEnabled] = useState(true)
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null)
+  const { connected: wsConnected, subscribe } = useSharedWebSocket()
 
   const loadData = useCallback(async (filter: boolean) => {
     try {
@@ -41,13 +43,30 @@ export default function MomentumBreadthBanner() {
     return () => window.removeEventListener('price-filter-changed', handleSync)
   }, [loadData])
 
-  // Polling every 60 seconds
+  // Receive momentum breadth pushes over shared WS; fallback poll ONLY if WS disconnected
   useEffect(() => {
+    const unsubscribe = subscribe((msg: Record<string, unknown>) => {
+      if (
+        msg.type === 'momentum_breadth_update' &&
+        msg.data &&
+        typeof msg.data === 'object' &&
+        (msg.price_filter === undefined || Boolean(msg.price_filter) === priceFilterEnabled)
+      ) {
+        setData(msg.data as MomentumBreadthData)
+        setLastUpdated(new Date())
+        setLoading(false)
+      }
+    })
+    return () => { unsubscribe() }
+  }, [subscribe, priceFilterEnabled])
+
+  useEffect(() => {
+    if (wsConnected) return
     const timer = setInterval(() => {
       loadData(priceFilterEnabled)
     }, 60000)
     return () => clearInterval(timer)
-  }, [priceFilterEnabled, loadData])
+  }, [priceFilterEnabled, loadData, wsConnected])
 
   // Helper to render Dominant Float theme classes
   const getFloatThemeBadge = (theme: string) => {

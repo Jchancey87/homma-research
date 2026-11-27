@@ -14,6 +14,7 @@ import logging
 from typing import Any, Dict, List, Optional, Tuple
 from config import Config
 from backend.llm.transport import LLMTransport
+from backend.llm.sanitizer import with_injection_guardrail, wrap_untrusted, wrap_untrusted_json
 from backend.llm.prompts import (
     CONTINUATION_SYSTEM,
     BULL_SYSTEM,
@@ -137,9 +138,9 @@ def _digest_news(news: list) -> str:
         else:
             formatted.append(f"- {str(item)}")
 
-    user_msg = "News articles to digest:\n" + "\n".join(formatted)
+    user_msg = "News articles to digest:\n" + wrap_untrusted("untrusted_news", "\n".join(formatted), max_chars=12000)
     try:
-        return _chat(NEWS_DIGEST_SYSTEM, user_msg, max_tokens=1000)
+        return _chat(with_injection_guardrail(NEWS_DIGEST_SYSTEM), user_msg, max_tokens=1000)
     except Exception as e:
         logger.warning(f"Failed to digest news: {e}")
         return "Error digesting news."
@@ -168,9 +169,9 @@ def _digest_sec(sec_filings: list) -> str:
         else:
             formatted.append(f"- {str(item)}")
 
-    user_msg = "SEC Filings to digest:\n" + "\n".join(formatted)
+    user_msg = "SEC Filings to digest:\n" + wrap_untrusted("untrusted_sec_filings", "\n".join(formatted), max_chars=12000)
     try:
-        return _chat(SEC_DIGEST_SYSTEM, user_msg, max_tokens=1000)
+        return _chat(with_injection_guardrail(SEC_DIGEST_SYSTEM), user_msg, max_tokens=1000)
     except Exception as e:
         logger.warning(f"Failed to digest SEC filings: {e}")
         return "Error digesting SEC filings."
@@ -217,6 +218,9 @@ def get_continuation_analysis(
     if not gainers:
         return "No gainers to analyze.", Config.DEEP_LLM_MODEL
 
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+
     history_context = ""
     if archetype_stats:
         history_context = "\n\nHistorical archetype stats from this trader's journal:\n" + "\n".join(
@@ -243,8 +247,8 @@ def get_continuation_analysis(
             )
         reflections_context += "\nKeep these lessons and constraints in mind when rating today's picks.\n\n"
 
-    ticker_reports = []
-    for g in gainers:
+    async def _analyze_one(g: dict, sem: asyncio.Semaphore) -> str:
+        safe_headline = wrap_untrusted("untrusted_news", g.get('news_headline') or 'N/A', max_chars=1000)
         gainer_md = (
             f"Ticker: {g['ticker']}\n"
             f"Date: {date}\n"
@@ -256,33 +260,46 @@ def get_continuation_analysis(
             f"Open: ${g.get('open_price', '?')}\n"
             f"Close: ${g.get('close_price', '?')}\n"
             f"News Fresh: {g.get('news_fresh', '?')}\n"
-            f"News Headline: {g.get('news_headline') or 'N/A'}"
+            f"News Headline:\n{safe_headline}"
         )
         try:
             gap_val = float(g.get('gap_pct') or 0)
         except (ValueError, TypeError):
             gap_val = 0.0
 
-        if gap_val >= 15.0:
-            bull_user_msg = f"{reflections_context}\n{gainer_md}\n{history_context}\nGenerate the bull case."
-            bull_case = _chat(BULL_SYSTEM, bull_user_msg, max_tokens=500, use_deep_client=False)
-
-            bear_user_msg = f"{reflections_context}\n{gainer_md}\n{history_context}\nGenerate the bear case."
-            bear_case = _chat(BEAR_SYSTEM, bear_user_msg, max_tokens=500, use_deep_client=False)
-
-            synthesis_user_msg = (
-                f"{reflections_context}\n"
-                f"{gainer_md}\n"
-                f"Bull Case:\n{bull_case}\n\n"
-                f"Bear Case:\n{bear_case}\n\n"
-                f"Synthesize the bull and bear arguments into the final section."
-            )
-            ticker_md = _chat(SYNTHESIS_SYSTEM, synthesis_user_msg, max_tokens=600, use_deep_client=True)
-        else:
+        async with sem:
+            if gap_val >= 15.0:
+                bull_user_msg = f"{reflections_context}\n{gainer_md}\n{history_context}\nGenerate the bull case."
+                bear_user_msg = f"{reflections_context}\n{gainer_md}\n{history_context}\nGenerate the bear case."
+                bull_case, bear_case = await asyncio.gather(
+                    asyncio.to_thread(_chat, BULL_SYSTEM, bull_user_msg, max_tokens=500, use_deep_client=False),
+                    asyncio.to_thread(_chat, BEAR_SYSTEM, bear_user_msg, max_tokens=500, use_deep_client=False),
+                )
+                synthesis_user_msg = (
+                    f"{reflections_context}\n"
+                    f"{gainer_md}\n"
+                    f"Bull Case:\n{bull_case}\n\n"
+                    f"Bear Case:\n{bear_case}\n\n"
+                    f"Synthesize the bull and bear arguments into the final section."
+                )
+                return await asyncio.to_thread(
+                    _chat, SYNTHESIS_SYSTEM, synthesis_user_msg, max_tokens=600, use_deep_client=True
+                )
             single_user_msg = f"{reflections_context}\n{gainer_md}\n{history_context}\nAnalyze continuation potential."
-            ticker_md = _chat(SINGLE_PASS_SYSTEM, single_user_msg, max_tokens=600, use_deep_client=True)
+            return await asyncio.to_thread(
+                _chat, SINGLE_PASS_SYSTEM, single_user_msg, max_tokens=600, use_deep_client=True
+            )
 
-        ticker_reports.append(ticker_md)
+    async def _run_all() -> List[str]:
+        sem = asyncio.Semaphore(6)
+        return list(await asyncio.gather(*(_analyze_one(g, sem) for g in gainers)))
+
+    try:
+        asyncio.get_running_loop()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            ticker_reports = pool.submit(asyncio.run, _run_all()).result()
+    except RuntimeError:
+        ticker_reports = asyncio.run(_run_all())
 
     combined_tickers_md = "\n\n".join(ticker_reports)
     summary_user_msg = f"Individual ticker reports:\n\n{combined_tickers_md}"
@@ -298,8 +315,8 @@ def get_headline_sentiment(headlines: List[str]) -> str:
     if not Config.LLM_API_KEY:
         return "NEUTRAL"
     try:
-        user_msg = "\n".join(f"- {h}" for h in headlines)
-        result = _chat(HEADLINE_SENTIMENT_SYSTEM, user_msg, max_tokens=10)
+        user_msg = wrap_untrusted("untrusted_headlines", "\n".join(f"- {h}" for h in headlines))
+        result = _chat(with_injection_guardrail(HEADLINE_SENTIMENT_SYSTEM), user_msg, max_tokens=10)
         sentiment = result.strip().upper()
         for possible in ["BULLISH", "BEARISH", "NEUTRAL", "MIXED"]:
             if possible in sentiment:
@@ -318,7 +335,8 @@ def classify_news_fresh(headline: str) -> bool:
     if not Config.LLM_API_KEY:
         return False
     try:
-        result = _chat(NEWS_FRESH_SYSTEM, f"Headline: {headline}", max_tokens=5)
+        user_msg = wrap_untrusted("untrusted_news", f"Headline: {headline}", max_chars=2000)
+        result = _chat(with_injection_guardrail(NEWS_FRESH_SYSTEM), user_msg, max_tokens=5)
         return result.strip().upper().startswith('FRESH')
     except Exception:
         return False
@@ -337,8 +355,9 @@ def get_sentiment_analysis(query: str, archetype_stats: List[dict]) -> Tuple[str
         f"- {s['tag']}: {s['count']} trades, avg_gap={s.get('avg_gap_pct')}%, avg_rvol={s.get('avg_rvol')}x"
         for s in archetype_stats
     )
-    user_prompt = f"Archetype Data:\n{stats_summary}\n\nUser Question: {query}"
-    text = _chat(SENTIMENT_SYSTEM, user_prompt, max_tokens=500, use_deep_client=False)
+    safe_query = wrap_untrusted("untrusted_user_query", query, max_chars=1000)
+    user_prompt = f"Archetype Data:\n{stats_summary}\n\nUser Question:\n{safe_query}"
+    text = _chat(with_injection_guardrail(SENTIMENT_SYSTEM), user_prompt, max_tokens=500, use_deep_client=False)
     return text, Config.LLM_MODEL
 
 
@@ -352,10 +371,10 @@ def get_deep_analysis_report(date: str, deep_data: List[dict]) -> Tuple[str, str
 
     user_msg = (
         f"Date: {date}\n\n"
-        f"Detailed Data for Top 3 Gainers:\n{rows_md}\n"
+        f"Detailed Data for Top 3 Gainers:\n{wrap_untrusted('untrusted_market_data', rows_md, max_chars=16000)}\n"
         "Produce the deep technical and fundamental analysis report now."
     )
-    result = _chat(DEEP_ANALYSIS_SYSTEM, user_msg, max_tokens=2500, use_deep_client=True)
+    result = _chat(with_injection_guardrail(DEEP_ANALYSIS_SYSTEM), user_msg, max_tokens=2500, use_deep_client=True)
     return result, Config.DEEP_LLM_MODEL
 
 
@@ -366,9 +385,9 @@ def get_ticker_deep_research(ticker: str, data: dict) -> Tuple[str, str]:
     user_msg = (
         f"Today's Date: {today_str}\n"
         f"Ticker: {ticker}\n"
-        f"Data Snapshot:\n{json.dumps(data, indent=2)}"
+        f"Data Snapshot:\n{wrap_untrusted_json('untrusted_research_data', data)}"
     )
-    result = _chat(DEEP_ANALYSIS_SYSTEM, user_msg, max_tokens=3000, use_deep_client=True)
+    result = _chat(with_injection_guardrail(DEEP_ANALYSIS_SYSTEM), user_msg, max_tokens=3000, use_deep_client=True)
     return result, Config.DEEP_LLM_MODEL
 
 
@@ -376,9 +395,9 @@ def get_risk_analysis(ticker: str, data: dict) -> Tuple[str, str]:
     digested_data = _process_data_digestion(data)
     user_msg = (
         f"Ticker: {ticker}\n\n"
-        f"Risk Signal Data:\n{json.dumps(digested_data, indent=2, default=str)}"
+        f"Risk Signal Data:\n{wrap_untrusted_json('untrusted_risk_data', digested_data)}"
     )
-    result = _chat(RISK_DETECTION_SYSTEM, user_msg, max_tokens=2000)
+    result = _chat(with_injection_guardrail(RISK_DETECTION_SYSTEM), user_msg, max_tokens=2000)
     return result, Config.LLM_MODEL
 
 
@@ -406,9 +425,9 @@ def get_catalyst_analysis(ticker: str, data: dict) -> Tuple[str, str]:
         f"Event Date: {event_date}\n"
         f"News freshness summary (relative to event date): {freshness_summary or 'no articles found'}\n"
         f"8-K filings with catalyst signals: {len(catalyst_8k_signals)} found\n\n"
-        f"Full Catalyst Signal Data:\n{json.dumps(digested_data, indent=2, default=str)}"
+        f"Full Catalyst Signal Data:\n{wrap_untrusted_json('untrusted_catalyst_data', digested_data)}"
     )
-    result = _chat(CATALYST_ANALYSIS_SYSTEM, user_msg, max_tokens=2000)
+    result = _chat(with_injection_guardrail(CATALYST_ANALYSIS_SYSTEM), user_msg, max_tokens=2000)
     return result, Config.LLM_MODEL
 
 
@@ -417,30 +436,30 @@ def get_deep_context(ticker: str, data: dict) -> Tuple[str, str]:
     digested_data = _process_data_digestion(data)
     user_msg = (
         f"Ticker: {ticker}\n\n"
-        f"Context Payload:\n{json.dumps(digested_data, indent=2, default=str)}"
+        f"Context Payload:\n{wrap_untrusted_json('untrusted_context_data', digested_data)}"
     )
-    result = _chat(DEEP_ANALYSIS_SYSTEM, user_msg, max_tokens=2500, use_deep_client=True)
+    result = _chat(with_injection_guardrail(DEEP_ANALYSIS_SYSTEM), user_msg, max_tokens=2500, use_deep_client=True)
     return result, Config.DEEP_LLM_MODEL
 
 
 def get_pipe_analysis(ticker: str, data: dict) -> Tuple[str, str]:
     user_msg = (
         f"Ticker: {ticker}\n\n"
-        f"PIPE Deal Data:\n{json.dumps(data, indent=2, default=str)}"
+        f"PIPE Deal Data:\n{wrap_untrusted_json('untrusted_pipe_data', data)}"
     )
-    result = _chat("Analyze PIPE deal toxicity.", user_msg, max_tokens=1500)
+    result = _chat(with_injection_guardrail("Analyze PIPE deal toxicity."), user_msg, max_tokens=1500)
     return result, Config.LLM_MODEL
 
 
 def get_ticker_enrichment(ticker: str, context: dict) -> dict:
-    prompt_body = f"Ticker: {ticker}\nContext: {context}\nReturn JSON with keys 'notes' and 'tags'."
-    text = _chat("Generate ticker enrichment JSON.", prompt_body, max_tokens=500, use_deep_client=False)
+    prompt_body = f"Ticker: {ticker}\nContext:\n{wrap_untrusted_json('untrusted_context', context)}\nReturn JSON with keys 'notes' and 'tags'."
+    text = _chat(with_injection_guardrail("Generate ticker enrichment JSON."), prompt_body, max_tokens=500, use_deep_client=False)
     return {"notes": text, "tags": [ticker]}
 
 
 def get_upcoming_catalyst(ticker: str, context: dict) -> dict:
-    prompt_body = f"Ticker: {ticker}\nContext: {context}\nReturn JSON with keys 'upcoming_catalyst' and 'catalyst_date'."
-    text = _chat("Extract upcoming catalyst event date.", prompt_body, max_tokens=500, use_deep_client=False)
+    prompt_body = f"Ticker: {ticker}\nContext:\n{wrap_untrusted_json('untrusted_context', context)}\nReturn JSON with keys 'upcoming_catalyst' and 'catalyst_date'."
+    text = _chat(with_injection_guardrail("Extract upcoming catalyst event date."), prompt_body, max_tokens=500, use_deep_client=False)
     return {"upcoming_catalyst": text, "catalyst_date": "N/A"}
 
 
@@ -449,13 +468,17 @@ def get_daily_rundown(date_str: str, market_data: dict, raw_email_text: Optional
     Generate structured Daily Market Rundown from aggregated market feeds, top gainers,
     calendar events, news, and optional morning research email text.
     """
-    email_section = f"\n\n--- Morning Research Email Text ---\n{raw_email_text}" if raw_email_text else ""
+    email_section = (
+        f"\n\n--- Morning Research Email Text ---\n{wrap_untrusted('untrusted_email', raw_email_text, max_chars=12000)}"
+        if raw_email_text
+        else ""
+    )
     user_msg = (
         f"Target Date: {date_str}\n\n"
-        f"Aggregated Market Data:\n{json.dumps(market_data, indent=2, default=str)}"
+        f"Aggregated Market Data:\n{wrap_untrusted_json('untrusted_market_data', market_data)}"
         f"{email_section}\n\n"
         "Generate the complete Daily Market Rundown in exact Markdown format."
     )
-    result = _chat(DAILY_RUNDOWN_SYSTEM, user_msg, max_tokens=3000, use_deep_client=True)
+    result = _chat(with_injection_guardrail(DAILY_RUNDOWN_SYSTEM), user_msg, max_tokens=3000, use_deep_client=True)
     return result, Config.DEEP_LLM_MODEL
 

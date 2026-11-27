@@ -1,3 +1,33 @@
+export interface IntegrationServiceStatus {
+  status: 'ok' | 'warning' | 'degraded'
+  latency_ms?: number
+  error?: string
+  detail?: string
+}
+
+export interface SchwabTokenHealth {
+  status: 'ok' | 'warning' | 'degraded'
+  token_path: string
+  exists: boolean
+  mtime_iso: string | null
+  age_hours: number | null
+  expires_at_iso: string | null
+  hours_remaining: number
+  warning: string | null
+}
+
+export interface IntegrationHealth {
+  overall_status: 'ok' | 'warning' | 'degraded'
+  checked_at: string
+  database: IntegrationServiceStatus
+  redis: IntegrationServiceStatus
+  schwab_token: SchwabTokenHealth
+  polygon: IntegrationServiceStatus & { configured: boolean; quota_status: string }
+  fmp: IntegrationServiceStatus & { configured: boolean; quota_status: string }
+  celery: IntegrationServiceStatus & { active_workers: number; workers: string[] }
+  alerts: string[]
+}
+
 export interface Gainer {
   id: number
   date: string
@@ -148,6 +178,11 @@ export interface LiveGainerRow {
   news_fresh: boolean | null
   sparkline_5d?: number[]
   sparkline_intraday?: number[]
+  dilution_risk_level?: 'HIGH' | 'MEDIUM' | 'NONE'
+  dilution_label?: string
+  dilution_flags?: string[]
+  is_pipe?: boolean
+  pipe_deal_score?: number | null
   sparkline_1h?: number[]
   sma20?: number | null
   sma50?: number | null
@@ -374,6 +409,11 @@ export interface RepeatRunner {
   avg_float_m: number | null
   sparkline_5d?: number[]
   sparkline_intraday?: number[]
+  dilution_risk_level?: 'HIGH' | 'MEDIUM' | 'NONE'
+  dilution_label?: string
+  dilution_flags?: string[]
+  is_pipe?: boolean
+  pipe_deal_score?: number | null
   sparkline_1h?: number[]
   sma20?: number | null
   sma50?: number | null

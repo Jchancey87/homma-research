@@ -20,23 +20,10 @@ export interface ScreenerRowData {
   lastTickTs?: number
 }
 
-const SAMPLE_SCREENER_DATA: ScreenerRowData[] = [
-  { rank: 1, ticker: 'NVDA', name: 'NVIDIA Corp', price: 128.45, changePct: 14.82, rvol: 34.2, floatShares: 24500000, volume: 84200000, hodDistPct: 0.12, status: 'SQUEEZE' },
-  { rank: 2, ticker: 'SOUN', name: 'SoundHound AI', price: 6.78, changePct: 28.40, rvol: 128.5, floatShares: 8900000, volume: 45100000, hodDistPct: 0.00, status: 'SQUEEZE' },
-  { rank: 3, ticker: 'TSLA', name: 'Tesla Inc', price: 254.10, changePct: 11.25, rvol: 12.4, floatShares: 318000000, volume: 92400000, hodDistPct: 0.85, status: 'RUNNER' },
-  { rank: 4, ticker: 'BBAI', name: 'BigBear.ai', price: 3.42, changePct: 22.14, rvol: 85.0, floatShares: 14200000, volume: 28900000, hodDistPct: 0.30, status: 'RUNNER' },
-  { rank: 5, ticker: 'SMCI', name: 'Super Micro', price: 485.60, changePct: -4.35, rvol: 18.2, floatShares: 52000000, volume: 15600000, hodDistPct: 3.10, status: 'PULLBACK' },
-  { rank: 6, ticker: 'PLTR', name: 'Palantir Tech', price: 28.95, changePct: 10.15, rvol: 9.8, floatShares: 210000000, volume: 61300000, hodDistPct: 0.45, status: 'RUNNER' },
-  { rank: 7, ticker: 'HOLO', name: 'MicroCloud', price: 2.15, changePct: 45.27, rvol: 412.0, floatShares: 3100000, volume: 112000000, hodDistPct: 0.05, status: 'SQUEEZE' },
-  { rank: 8, ticker: 'AMD', name: 'Advanced Micro', price: 162.30, changePct: -2.10, rvol: 5.4, floatShares: 161000000, volume: 38400000, hodDistPct: 4.20, status: 'PULLBACK' },
-]
-
 export default function BloombergScreenerTable({
-  initialData = SAMPLE_SCREENER_DATA,
-  enableSimulatedTicks = true,
+  initialData = [],
 }: {
   initialData?: ScreenerRowData[]
-  enableSimulatedTicks?: boolean
 }) {
   const [rows, setRows] = useState<ScreenerRowData[]>(initialData)
   const [density, setDensity] = useState<'compact' | 'ultra' | 'normal'>('compact')
@@ -44,32 +31,9 @@ export default function BloombergScreenerTable({
   const [sortBy, setSortBy] = useState<'changePct' | 'rvol' | 'price' | 'volume'>('changePct')
   const [sortDesc, setSortDesc] = useState(true)
 
-  // Real-time tick simulator mimicking Bloomberg Level 1 WebSocket updates
   useEffect(() => {
-    if (!enableSimulatedTicks) return
-
-    const interval = setInterval(() => {
-      setRows(prevRows => {
-        const targetIndex = Math.floor(Math.random() * prevRows.length)
-        return prevRows.map((row, idx) => {
-          if (idx !== targetIndex) return row
-          const deltaPct = (Math.random() - 0.48) * 0.4
-          const newPrice = Math.max(0.1, Number((row.price * (1 + deltaPct / 100)).toFixed(2)))
-          const newChangePct = Number((row.changePct + deltaPct).toFixed(2))
-          const tickDir = deltaPct >= 0 ? 'up' : 'down'
-          return {
-            ...row,
-            price: newPrice,
-            changePct: newChangePct,
-            lastTickDir: tickDir,
-            lastTickTs: Date.now(),
-          }
-        })
-      })
-    }, 1800)
-
-    return () => clearInterval(interval)
-  }, [enableSimulatedTicks])
+    setRows(initialData)
+  }, [initialData])
 
   const filteredRows = rows
     .filter(r => r.ticker.toLowerCase().includes(searchTerm.toLowerCase()) || (r.name && r.name.toLowerCase().includes(searchTerm.toLowerCase())))

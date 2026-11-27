@@ -7,6 +7,7 @@ import SmallCapBreadthCard from './market-overview/SmallCapBreadthCard'
 import LiquidityFloatCard from './market-overview/LiquidityFloatCard'
 import RiskAnomaliesCard from './market-overview/RiskAnomaliesCard'
 import { CardId } from './market-overview/types'
+import { useSharedWebSocket } from './live-gainers/useAlertStream'
 
 // ── Skeleton ────────────────────────────────────────────────────────────────
 
@@ -36,6 +37,7 @@ export default function CommandSummaryStrip() {
   const [priceFilter, setPriceFilter] = useState(true)
   const [expanded, setExpanded] = useState<CardId | null>(null)
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null)
+  const { connected: wsConnected, subscribe } = useSharedWebSocket()
 
   const toggle = (id: CardId) => setExpanded(prev => prev === id ? null : id)
 
@@ -70,11 +72,28 @@ export default function CommandSummaryStrip() {
     return () => window.removeEventListener('price-filter-changed', handleSync)
   }, [loadData])
 
-  // Poll every 60s
+  // Subscribe to WS command summary updates; fallback poll every 60s ONLY if WS is disconnected
   useEffect(() => {
+    const unsubscribe = subscribe((msg: Record<string, unknown>) => {
+      if (
+        msg.type === 'command_summary_update' &&
+        msg.data &&
+        typeof msg.data === 'object' &&
+        (msg.price_filter === undefined || Boolean(msg.price_filter) === priceFilter)
+      ) {
+        setData(msg.data as CommandSummaryData)
+        setLastUpdated(new Date())
+        setLoading(false)
+      }
+    })
+    return () => { unsubscribe() }
+  }, [subscribe, priceFilter])
+
+  useEffect(() => {
+    if (wsConnected) return
     const timer = setInterval(() => loadData(priceFilter), 60_000)
     return () => clearInterval(timer)
-  }, [priceFilter, loadData])
+  }, [priceFilter, loadData, wsConnected])
 
   const refresh = () => {
     setLoading(true)

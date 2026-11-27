@@ -5,16 +5,16 @@ services:
     image: timescale/timescaledb:latest-pg18
     container_name: trading-journal-db
     environment:
-      POSTGRES_DB: trading_journal
-      POSTGRES_USER: journal
-      POSTGRES_PASSWORD: journal
+      POSTGRES_DB: ${POSTGRES_DB:-trading_journal}
+      POSTGRES_USER: ${POSTGRES_USER:-journal}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     volumes:
       - pg_data:/var/lib/postgresql/data
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U journal -d trading_journal"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-journal} -d ${POSTGRES_DB:-trading_journal}"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -23,7 +23,7 @@ services:
     image: redis:7-alpine
     container_name: trading-journal-redis
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
@@ -38,9 +38,9 @@ services:
       - ./storage:/app/../storage
       - ./backend/.env:/app/.env
     ports:
-      - "5000:5000"
+      - "127.0.0.1:5000:5000"
     environment:
-      - DATABASE_URL=postgresql://journal:journal@postgres:5432/trading_journal
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-journal}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-trading_journal}
     depends_on:
       postgres:
         condition: service_healthy

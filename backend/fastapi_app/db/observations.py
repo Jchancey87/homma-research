@@ -19,6 +19,8 @@ from typing import Optional
 
 import asyncpg
 
+from .core import coerce_date
+
 
 # ---------------------------------------------------------------------------
 # Reads
@@ -52,10 +54,10 @@ async def list_observations(
         params.append(f"%{tag}%")
     if date_from:
         conditions.append(f"date >= ${len(params) + 1}")
-        params.append(date_from)
+        params.append(coerce_date(date_from))
     if date_to:
         conditions.append(f"date <= ${len(params) + 1}")
-        params.append(date_to)
+        params.append(coerce_date(date_to))
 
     where = ("WHERE " + " AND ".join(conditions)) if conditions else ""
     params.append(limit)
@@ -116,7 +118,7 @@ async def create_observation(
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8)
         RETURNING id
         """,
-        ticker, date, title, body, sentiment, json.dumps(tags),
+        ticker, coerce_date(date), title, body, sentiment, json.dumps(tags),
         linked_chart_id, now,
     )
     return row["id"]
@@ -137,6 +139,8 @@ async def update_observation(
         return await _observation_exists(conn, obs_id)
 
     updates = {**updates, "updated_at": datetime.now(timezone.utc)}
+    if "date" in updates:
+        updates["date"] = coerce_date(updates["date"])
     set_parts = [f"{k} = ${i + 1}" for i, k in enumerate(updates)]
     values = list(updates.values()) + [obs_id]
     result = await conn.execute(

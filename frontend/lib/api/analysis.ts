@@ -1,4 +1,4 @@
-import api, { BASE } from './client'
+import api, { API_TOKEN, BASE } from './client'
 import { ChartCapture, LLMJob, CachedReport } from './types'
 
 interface JobResponse { job_id: string; status: string; cached?: false }
@@ -78,6 +78,144 @@ export const startDeepContext = (ticker: string, force = false) =>
 export const startPipeAnalysis = (ticker: string, date?: string) =>
   api.post<JobResponse>('/api/research/pipe', { ticker, date }).then(r => r.data)
 
+export interface TradePlanKeyLevels {
+  entry_trigger: string
+  stop_loss: string
+  invalidation_level: string
+  targets: string[]
+  support_levels: string[]
+  resistance_levels: string[]
+  vwap_context: string
+}
+
+export interface TradePlanData {
+  ticker: string
+  verdict: 'GO' | 'NO_GO' | 'WATCH'
+  setup_grade: 'A' | 'B' | 'C' | 'D' | 'F'
+  conviction_score: number
+  catalyst_tier: string
+  catalyst_summary: string
+  dilution_pipe_risk_score: number
+  dilution_pipe_flags: string[]
+  key_levels: TradePlanKeyLevels
+  bull_case: string[]
+  bear_invalidation: string[]
+  chart_vision_notes: string
+  execution_plan: string
+}
+
+export interface TradePlanCompleteEvent {
+  plan: TradePlanData
+  markdown: string
+  chart_url?: string | null
+  model_used?: string | null
+  cached: boolean
+  version?: number | null
+  cache_id?: number | null
+  created_at?: string | null
+  expires_at?: string | null
+}
+
+export interface TradePlanStreamHandlers {
+  onStatus?: (stage: string, message: string) => void
+  onChart?: (chartUrl: string) => void
+  onToken?: (text: string) => void
+  onPlan?: (payload: TradePlanCompleteEvent) => void
+  onError?: (message: string) => void
+  onDone?: () => void
+}
+
+export async function streamTradePlan(
+  ticker: string,
+  options: { date?: string; force?: boolean; signal?: AbortSignal } = {},
+  handlers: TradePlanStreamHandlers = {},
+): Promise<void> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Accept: 'text/event-stream',
+  }
+  if (API_TOKEN) {
+    headers['X-API-Key'] = API_TOKEN
+    headers['Authorization'] = `Bearer ${API_TOKEN}`
+  }
+
+  const res = await fetch(`${BASE}/api/research/trade-plan/stream`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      ticker,
+      date: options.date || null,
+      force: Boolean(options.force),
+    }),
+    signal: options.signal,
+  })
+
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`
+    try {
+      const errBody = await res.json()
+      detail = errBody?.detail || errBody?.error || detail
+    } catch { /* ignore */ }
+    handlers.onError?.(detail)
+    return
+  }
+
+  if (!res.body) {
+    handlers.onError?.('Streaming response body unavailable')
+    return
+  }
+
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+
+  const dispatchFrame = (frame: string) => {
+    let eventName = 'message'
+    const dataLines: string[] = []
+    for (const line of frame.split(/\r?\n/)) {
+      if (line.startsWith('event:')) {
+        eventName = line.slice(6).trim()
+      } else if (line.startsWith('data:')) {
+        dataLines.push(line.slice(5).trim())
+      }
+    }
+    if (dataLines.length === 0) return
+    const rawData = dataLines.join('\n')
+    try {
+      const parsed = JSON.parse(rawData)
+      if (eventName === 'status') {
+        handlers.onStatus?.(parsed.stage ?? 'working', parsed.message ?? '')
+      } else if (eventName === 'chart' && parsed.chart_url) {
+        handlers.onChart?.(parsed.chart_url)
+      } else if (eventName === 'token' && typeof parsed.text === 'string') {
+        handlers.onToken?.(parsed.text)
+      } else if (eventName === 'plan') {
+        handlers.onPlan?.(parsed as TradePlanCompleteEvent)
+      } else if (eventName === 'error') {
+        handlers.onError?.(parsed.message ?? 'Streaming error')
+      } else if (eventName === 'done') {
+        handlers.onDone?.()
+      }
+    } catch {
+      // Ignore malformed keepalive chunks
+    }
+  }
+
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+    const parts = buffer.split(/\r?\n\r?\n/)
+    buffer = parts.pop() ?? ''
+    for (const part of parts) {
+      if (part.trim()) dispatchFrame(part)
+    }
+  }
+  if (buffer.trim()) {
+    dispatchFrame(buffer)
+  }
+}
+
 export const getJobStatus = (jobId: string) =>
   api.get<LLMJob>(`/api/jobs/${jobId}`).then(r => r.data)
 
@@ -90,5 +228,7 @@ export const getCachedReport = (id: number) =>
 export const getResearchExportUrl = (id: number) =>
   `${BASE}/api/research/export/${id}`
 
-export const chartImageUrl = (imagePath: string) =>
-  `${BASE}/storage/charts/${imagePath.split('/charts/').pop()}`
+export const chartImageUrl = (imagePath: string) => {
+  const baseUrl = `${BASE}/storage/charts/${imagePath.split('/charts/').pop()}`
+  return API_TOKEN ? `${baseUrl}?token=${encodeURIComponent(API_TOKEN)}` : baseUrl
+}

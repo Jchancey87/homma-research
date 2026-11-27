@@ -237,7 +237,10 @@ async def import_csv_alerts(
     if not file.filename or not file.filename.lower().endswith(".csv"):
         raise HTTPException(status_code=400, detail="File must be a .csv")
 
-    raw = await file.read()
+    from ..config import settings
+    from ..security import read_upload_bounded
+
+    raw = await read_upload_bounded(file, settings.max_csv_upload_bytes)
     try:
         text = raw.decode("utf-8-sig")  # strip BOM if present
     except UnicodeDecodeError:

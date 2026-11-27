@@ -22,6 +22,8 @@ from typing import Optional
 
 import asyncpg
 
+from .core import coerce_date
+
 
 # ---------------------------------------------------------------------------
 # Filter helper
@@ -53,10 +55,10 @@ def _filter_conditions(
 
     if date is not None:
         conditions.append(f"date = ${len(params) + 1}")
-        params.append(date)
+        params.append(coerce_date(date))
     elif cutoff_date is not None:
         conditions.append(f"date >= ${len(params) + 1}")
-        params.append(cutoff_date)
+        params.append(coerce_date(cutoff_date))
 
     if search is not None:
         conditions.append(f"ticker LIKE ${len(params) + 1}")
@@ -120,7 +122,7 @@ async def list_gainers(
 
 async def tickers_for_date(conn: asyncpg.Connection, date: str) -> list[str]:
     """Distinct tickers that appeared in daily_gainers on the given date."""
-    rows = await conn.fetch("SELECT ticker FROM daily_gainers WHERE date = $1", date)
+    rows = await conn.fetch("SELECT ticker FROM daily_gainers WHERE date = $1", coerce_date(date))
     return [r["ticker"] for r in rows]
 
 
@@ -159,7 +161,7 @@ async def top_gainers_on_date(
                   news_headline, news_fresh, close_price, open_price
            FROM daily_gainers WHERE date = $1
            ORDER BY gap_pct DESC LIMIT $2""",
-        target_date, limit,
+        coerce_date(target_date), limit,
     )
     return [dict(r) for r in rows]
 
@@ -233,7 +235,7 @@ async def list_appearances_for_ticker(
         rows = await conn.fetch(
             "SELECT * FROM daily_gainers WHERE ticker = $1 AND date >= $2 "
             "ORDER BY date DESC",
-            ticker, cutoff_date,
+            ticker, coerce_date(cutoff_date),
         )
     else:
         rows = await conn.fetch(
@@ -294,7 +296,7 @@ async def bucket_gainers_by_float(conn: asyncpg.Connection, target_date) -> list
         GROUP BY bucket
         ORDER BY avg_gap_pct DESC NULLS LAST
         """,
-        target_date,
+        coerce_date(target_date),
     )
     return [dict(r) for r in rows]
 
@@ -322,7 +324,7 @@ async def sector_aggregates(
             ORDER BY avg_gap_pct DESC NULLS LAST
             LIMIT $2
             """,
-            since_date, limit,
+            coerce_date(since_date), limit,
         )
     else:
         rows = await conn.fetch(
@@ -335,7 +337,7 @@ async def sector_aggregates(
             ORDER BY avg_gap_pct DESC NULLS LAST
             LIMIT $3
             """,
-            since_date, before_date, limit,
+            coerce_date(since_date), coerce_date(before_date), limit,
         )
     return [dict(r) for r in rows]
 
@@ -351,7 +353,7 @@ async def previous_trading_date(
     """The most recent ``daily_gainers.date`` strictly before ``today``."""
     row = await conn.fetchrow(
         "SELECT MAX(date) AS max_date FROM daily_gainers WHERE date < $1",
-        today,
+        coerce_date(today),
     )
     if not row or row["max_date"] is None:
         return None
@@ -370,7 +372,7 @@ async def top_gainers_for_follow_through(
                   close_price AS prev_close, float_shares
            FROM daily_gainers WHERE date = $1
            ORDER BY gap_pct DESC LIMIT $2""",
-        recent_date, limit,
+        coerce_date(recent_date), limit,
     )
     return [dict(r) for r in rows]
 
@@ -386,6 +388,6 @@ async def next_trading_day_for_ticker(
         """SELECT open_price, close_price FROM daily_gainers
            WHERE ticker = $1 AND date > $2
            ORDER BY date ASC LIMIT 1""",
-        ticker, after_date,
+        ticker, coerce_date(after_date),
     )
     return dict(row) if row else None

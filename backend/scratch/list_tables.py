@@ -1,8 +1,9 @@
 import asyncio
+import os
 import asyncpg
 
 async def main():
-    dsn = "postgresql://journal:journal1@192.168.0.201:5432/trading_journal"
+    dsn = os.environ["DATABASE_URL"]
     conn = await asyncpg.connect(dsn)
     try:
         # Get all table names in public and alerts schemas

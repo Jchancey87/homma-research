@@ -4,7 +4,8 @@ import { useState, Fragment, useEffect, useRef } from 'react'
 import { LiveGainerRow } from '@/lib/api'
 import { Sparkline } from '@/components/Sparkline'
 import { fmtVol } from '@/lib/format'
-import { ChevronDown, ChevronUp, Maximize2, ExternalLink, Pin, Info } from 'lucide-react'
+import { ChevronDown, ChevronUp, Maximize2, ExternalLink, Pin, Info, PanelRightOpen } from 'lucide-react'
+import { useTerminalWorkspace } from '@/components/TerminalWorkspaceProvider'
 import {
   getRvolBadgeStyle, getRvolColor, getSpreadBadgeStyle,
   getAtrSpreadStyle, getAtrVwapStyle, getZenVStyle,
@@ -45,6 +46,7 @@ export function GainerTable({
   defaultSortDir = 'asc',
   flashingTickers = {},
 }: GainerTableProps) {
+  const { openTickerDrawer } = useTerminalWorkspace()
   const [lockedTicker, setLockedTicker] = useState<string | null>(null)
   const [sortKey, setSortKey] = useState<SortKey>(defaultSortKey)
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>(defaultSortDir)
@@ -290,10 +292,18 @@ export function GainerTable({
                       {/* 2. Ticker with inline badging and company name hover box */}
                       <td className="py-[3px] px-1.5 font-tabular text-[12px]">
                         <div className="flex items-center gap-1.5">
-                          <div className="relative group/ticker inline-flex items-center" title={g.company_name ? `${g.ticker} — ${g.company_name}` : g.ticker}>
-                            <span className="font-ticker text-[13px] text-text-primary tracking-ticker group-hover:text-green-custom transition-colors cursor-help">
-                              {g.ticker}
-                            </span>
+                          <div className="relative group/ticker inline-flex items-center" title={g.company_name ? `${g.ticker} — ${g.company_name} (Click to open Workspace Drawer)` : `${g.ticker} (Click to open Workspace Drawer)`}>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                openTickerDrawer(g.ticker, g)
+                              }}
+                              className="inline-flex items-center gap-1 font-ticker text-[13px] text-text-primary tracking-ticker hover:text-green-custom transition-colors cursor-pointer"
+                            >
+                              <span>{g.ticker}</span>
+                              <PanelRightOpen size={9} className="opacity-0 group-hover/ticker:opacity-80 text-info-custom" />
+                            </button>
                             {g.company_name && (
                               <div className="pointer-events-none absolute bottom-full left-0 mb-1 hidden group-hover/ticker:flex bg-[#0d1218] border border-border-strong text-white text-[11px] font-mono px-2.5 py-1 shadow-2xl whitespace-nowrap z-50 rounded-none items-center gap-1.5 normal-case">
                                 <span className="text-emerald-400 font-bold">{g.ticker}</span>
@@ -303,6 +313,22 @@ export function GainerTable({
                             )}
                           </div>
                           <div className="flex items-center gap-0.5 shrink-0 select-none">
+                            {(g.dilution_risk_level === 'HIGH' || g.dilution_risk_level === 'MEDIUM' || g.is_pipe) && (
+                              <span
+                                className={`text-[8px] font-black px-1 py-[1px] shrink-0 border uppercase tracking-wider ${
+                                  g.dilution_risk_level === 'HIGH'
+                                    ? 'bg-red-600/25 text-[#ff003c] border-[#ff003c]/60'
+                                    : 'bg-rose-950/50 text-rose-300 border-rose-500/40'
+                                }`}
+                                title={
+                                  g.dilution_flags && g.dilution_flags.length > 0
+                                    ? `SEC Dilution / PIPE Risk: ${g.dilution_flags.join(' | ')}`
+                                    : 'Active SEC S-3 / 424B5 / PIPE dilution filing detected'
+                                }
+                              >
+                                {g.dilution_label || 'DIL'}
+                              </span>
+                            )}
                             {lockedTicker === g.ticker && (
                               <span className="text-[8px] text-info-custom font-black shrink-0">
                                 <Pin size={7} className="fill-current" />

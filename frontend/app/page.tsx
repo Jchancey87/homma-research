@@ -8,12 +8,13 @@ import EconomicCalendar from '@/components/EconomicCalendar'
 import HelpGuide from '@/components/HelpGuide'
 import DashboardHeader from '@/components/DashboardHeader'
 import TapeCoachWidget from '@/components/TapeCoachWidget'
+import SetupEdgeMatrix from '@/components/SetupEdgeMatrix'
 import { Panel, PanelLabel } from '@/components/Panel'
 import { getContinuationPicks, ContinuationPick } from '@/lib/api'
 import {
   TrendingUp, RotateCcw,
   ArrowRight, CalendarDays,
-  Bell, Zap
+  Bell, Zap, AlertTriangle, BarChart3
 } from 'lucide-react'
 
 export const dynamic = 'force-dynamic'
@@ -24,14 +25,29 @@ export const dynamic = 'force-dynamic'
 
 async function ContinuationPicksPanel() {
   let picks: ContinuationPick[] = []
-  try { picks = await getContinuationPicks() } catch {}
+  let loadError: string | null = null
+  try {
+    picks = await getContinuationPicks()
+  } catch (err) {
+    loadError = err instanceof Error ? err.message : 'Unable to reach API'
+  }
 
   const active = picks.filter(p => p.is_active).slice(0, 5)
 
   return (
     <Panel>
       <PanelLabel icon={Zap} label="AI Continuation Picks" href="/watchlist" />
-      {active.length === 0 ? (
+      {loadError ? (
+        <div role="alert" className="flex flex-col items-center justify-center py-12 px-4 gap-2 border border-red-800/70 bg-red-950/30 text-center">
+          <AlertTriangle size={20} className="text-red-400" />
+          <p className="text-red-300 text-xs uppercase tracking-wider font-mono font-bold">
+            Failed to load continuation picks
+          </p>
+          <p className="text-red-200/80 text-[11px] font-mono max-w-md">
+            {loadError}
+          </p>
+        </div>
+      ) : active.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-16 gap-2 border border-[#262626] bg-[#050505]">
           <Zap size={22} className="text-gray-700" />
           <p className="text-gray-500 text-xs uppercase tracking-wider font-mono">No active picks found</p>
@@ -151,6 +167,12 @@ export default function DashboardPage() {
           </Suspense>
         </Panel>
       </div>
+
+      {/* ── Row 4: Closed-Loop Setup Edge Matrix (Float × Catalyst × RVOL × Time-of-Day) ── */}
+      <Panel>
+        <PanelLabel icon={BarChart3} label="Setup Edge Matrix (Closed-Loop Journal Analytics)" href="/alert-review" />
+        <SetupEdgeMatrix days={90} />
+      </Panel>
 
       {/* ── Help Guide ── */}
       <HelpGuide />

@@ -43,7 +43,12 @@ def analyze_charts_multi_tf(ticker: str, image_paths: list[str]) -> str | None:
     try:
         client = OpenAI(
             api_key=Config.VISION_API_KEY,
-            base_url=Config.VISION_BASE_URL
+            base_url=Config.VISION_BASE_URL,
+            timeout=Config.LLM_TIMEOUT_SECONDS,
+            default_headers={
+                "HTTP-Referer": "https://github.com/jchancey87/Analysis-App",
+                "X-Title": "Trading Journal Vision Analysis",
+            },
         )
         
         content = [

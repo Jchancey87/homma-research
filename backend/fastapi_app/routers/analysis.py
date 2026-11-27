@@ -8,13 +8,14 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Query
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 import logging
 import asyncpg
 
 log = logging.getLogger(__name__)
 
-from fastapi_app.db import get_db, row_to_dict, rows_to_list
+from fastapi_app.db import get_db, row_to_dict, rows_to_list, coerce_date
+from fastapi_app.rate_limit import enforce_llm_rate_limit
 from fastapi_app.tasks import llm_tasks
 from services.chart_data_service import get_chart_data as _get_chart_data, ChartDataNotFoundError
 
@@ -23,18 +24,18 @@ router = APIRouter(tags=["analysis"])
 # ── Schemas ───────────────────────────────────────────────────────────────────
 
 class ContinuationJobBody(BaseModel):
-    date: str
+    date: str = Field(..., min_length=8, max_length=20)
 
 class SentimentJobBody(BaseModel):
-    query: str
+    query: str = Field(..., min_length=1, max_length=1000)
 
 class TickerDateBody(BaseModel):
-    ticker: str
-    date: Optional[str] = None
+    ticker: str = Field(..., min_length=1, max_length=16)
+    date: Optional[str] = Field(default=None, max_length=20)
     force: bool = False
 
 class TickerOnlyBody(BaseModel):
-    ticker: str
+    ticker: str = Field(..., min_length=1, max_length=16)
     force: bool = False
 
 # ── DB Helpers ────────────────────────────────────────────────────────────────
@@ -55,7 +56,7 @@ async def _cache_read(conn: asyncpg.Connection, ticker: str, d: Optional[str], r
             AND (expires_at IS NULL OR expires_at > $4) 
             ORDER BY created_at DESC LIMIT 1
         """
-        row = await conn.fetchrow(sql, ticker, date_str, report_type, now)
+        row = await conn.fetchrow(sql, ticker, coerce_date(date_str), report_type, now)
     else:
         sql = """
             SELECT * FROM research_cache 
@@ -69,7 +70,8 @@ async def _cache_read(conn: asyncpg.Connection, ticker: str, d: Optional[str], r
 # ── Endpoints ─────────────────────────────────────────────────────────────────
 
 @router.post("/continuation")
-async def start_continuation(data: ContinuationJobBody, conn: asyncpg.Connection = Depends(get_db)):
+async def start_continuation(data: ContinuationJobBody, request: Request, conn: asyncpg.Connection = Depends(get_db)):
+    enforce_llm_rate_limit(request, "continuation", ticker=data.date)
     date_str = data.date
     job_id = str(uuid.uuid4())
     await _create_job(conn, job_id, 'continuation', date_str)
@@ -77,11 +79,49 @@ async def start_continuation(data: ContinuationJobBody, conn: asyncpg.Connection
     return {"job_id": job_id, "status": "pending"}
 
 @router.post("/sentiment")
-async def start_sentiment(data: SentimentJobBody, conn: asyncpg.Connection = Depends(get_db)):
+async def start_sentiment(data: SentimentJobBody, request: Request, conn: asyncpg.Connection = Depends(get_db)):
+    enforce_llm_rate_limit(request, "sentiment")
     job_id = str(uuid.uuid4())
     await _create_job(conn, job_id, 'sentiment', data.query[:200])
     llm_tasks.run_sentiment.delay(job_id, data.query)
     return {"job_id": job_id, "status": "pending"}
+
+@router.post("/research/trade-plan/stream")
+async def stream_unified_trade_plan(
+    data: TickerDateBody,
+    request: Request,
+    conn: asyncpg.Connection = Depends(get_db),
+):
+    """
+    Unified 1-Click AI Trade Plan streamed live over SSE (Server-Sent Events).
+    Consolidates Risk, Catalyst, Deep Context, PIPE, and multimodal Chart Vision
+    into a single coherent Go/No-Go pass without DB polling.
+    """
+    from validation import normalize_ticker
+    from services.trade_plan_service import read_cached_trade_plan, stream_trade_plan
+
+    sym = normalize_ticker(data.ticker)
+    cached_row = None if data.force else await read_cached_trade_plan(conn, sym, data.date)
+    if cached_row is None:
+        enforce_llm_rate_limit(request, "trade_plan", ticker=sym, force=data.force)
+
+    base_url = str(request.base_url).rstrip("/")
+    return StreamingResponse(
+        stream_trade_plan(
+            sym,
+            data.date,
+            force=data.force,
+            base_url=base_url,
+            cached_row=cached_row,
+        ),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
 
 @router.post("/research")
 async def start_research(data: TickerDateBody, request: Request, conn: asyncpg.Connection = Depends(get_db)):
@@ -95,6 +135,7 @@ async def start_research(data: TickerDateBody, request: Request, conn: asyncpg.C
                 "created_at": str(cached['created_at'])
             }
 
+    enforce_llm_rate_limit(request, "deep_research", ticker=data.ticker, force=data.force)
     job_id = str(uuid.uuid4())
     await _create_job(conn, job_id, 'research', data.ticker)
     
@@ -106,7 +147,7 @@ async def start_research(data: TickerDateBody, request: Request, conn: asyncpg.C
     return {"job_id": job_id, "status": "pending"}
 
 @router.post("/research/risk")
-async def start_risk_detection(data: TickerOnlyBody, conn: asyncpg.Connection = Depends(get_db)):
+async def start_risk_detection(data: TickerOnlyBody, request: Request, conn: asyncpg.Connection = Depends(get_db)):
     if not data.force:
         cached = await _cache_read(conn, data.ticker, None, 'risk')
         if cached:
@@ -117,13 +158,14 @@ async def start_risk_detection(data: TickerOnlyBody, conn: asyncpg.Connection = 
                 "created_at": str(cached['created_at'])
             }
 
+    enforce_llm_rate_limit(request, "risk", ticker=data.ticker, force=data.force)
     job_id = str(uuid.uuid4())
     await _create_job(conn, job_id, 'risk_detection', data.ticker)
     llm_tasks.run_risk_detection.delay(job_id, data.ticker)
     return {"job_id": job_id, "status": "pending"}
 
 @router.post("/research/catalyst")
-async def start_catalyst_analysis(data: TickerDateBody, conn: asyncpg.Connection = Depends(get_db)):
+async def start_catalyst_analysis(data: TickerDateBody, request: Request, conn: asyncpg.Connection = Depends(get_db)):
     if not data.force:
         cached = await _cache_read(conn, data.ticker, data.date, 'catalyst')
         if cached:
@@ -134,6 +176,7 @@ async def start_catalyst_analysis(data: TickerDateBody, conn: asyncpg.Connection
                 "created_at": str(cached['created_at'])
             }
 
+    enforce_llm_rate_limit(request, "catalyst", ticker=data.ticker, force=data.force)
     job_id = str(uuid.uuid4())
     await _create_job(conn, job_id, 'catalyst_analysis', data.ticker)
     date_str = data.date if data.date else ''
@@ -141,7 +184,7 @@ async def start_catalyst_analysis(data: TickerDateBody, conn: asyncpg.Connection
     return {"job_id": job_id, "status": "pending"}
 
 @router.post("/research/context")
-async def start_deep_context(data: TickerOnlyBody, conn: asyncpg.Connection = Depends(get_db)):
+async def start_deep_context(data: TickerOnlyBody, request: Request, conn: asyncpg.Connection = Depends(get_db)):
     if not data.force:
         cached = await _cache_read(conn, data.ticker, None, 'context')
         if cached:
@@ -152,13 +195,15 @@ async def start_deep_context(data: TickerOnlyBody, conn: asyncpg.Connection = De
                 "created_at": str(cached['created_at'])
             }
 
+    enforce_llm_rate_limit(request, "context", ticker=data.ticker, force=data.force)
     job_id = str(uuid.uuid4())
     await _create_job(conn, job_id, 'deep_context', data.ticker)
     llm_tasks.run_deep_context.delay(job_id, data.ticker)
     return {"job_id": job_id, "status": "pending"}
 
 @router.post("/research/pipe")
-async def start_pipe_analysis(data: TickerDateBody, conn: asyncpg.Connection = Depends(get_db)):
+async def start_pipe_analysis(data: TickerDateBody, request: Request, conn: asyncpg.Connection = Depends(get_db)):
+    enforce_llm_rate_limit(request, "pipe", ticker=data.ticker, force=data.force)
     job_id = str(uuid.uuid4())
     await _create_job(conn, job_id, 'pipe_analysis', data.ticker)
     date_str = data.date if data.date else ''
@@ -167,6 +212,7 @@ async def start_pipe_analysis(data: TickerDateBody, conn: asyncpg.Connection = D
 
 @router.post("/jobs/{job_id}/retry")
 async def retry_job(job_id: str, request: Request, conn: asyncpg.Connection = Depends(get_db)):
+    enforce_llm_rate_limit(request, "job_retry")
     row = await conn.fetchrow("SELECT * FROM llm_jobs WHERE id = $1", job_id)
     if not row:
         raise HTTPException(status_code=404, detail="Job not found")

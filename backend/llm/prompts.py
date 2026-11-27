@@ -6,6 +6,7 @@ Pure string and template functions. No network calls or side effects.
 
 import json
 from typing import Dict, List, Optional, Tuple
+from backend.llm.sanitizer import with_injection_guardrail, wrap_untrusted, wrap_untrusted_json
 
 CONTINUATION_SYSTEM = """\
 You are a post-market analyst for a small-cap day trader focused on gap-and-go setups.
@@ -273,29 +274,31 @@ def build_catalyst_analysis_prompt(
         f"Event Date: {event_date}\n"
         f"News freshness summary (relative to event date): {freshness_summary or 'no articles found'}\n"
         f"8-K filings with catalyst signals: {catalyst_8k_count} found\n\n"
-        f"Full Catalyst Signal Data:\n{json.dumps(digested_data, indent=2, default=str)}"
+        f"Full Catalyst Signal Data:\n{wrap_untrusted_json('untrusted_catalyst_data', digested_data)}"
     )
-    return CATALYST_ANALYSIS_SYSTEM, user_prompt
+    return with_injection_guardrail(CATALYST_ANALYSIS_SYSTEM), user_prompt
 
 
 def build_headline_sentiment_prompt(headlines: List[str]) -> Tuple[str, str]:
     """Build system and user prompt tuple for headline sentiment analysis."""
     lines = "\n".join(f"- {h}" for h in headlines)
-    user_prompt = f"Headlines:\n{lines}\n\nOverall sentiment:"
-    return HEADLINE_SENTIMENT_SYSTEM, user_prompt
+    user_prompt = f"Headlines:\n{wrap_untrusted('untrusted_headlines', lines)}\n\nOverall sentiment:"
+    return with_injection_guardrail(HEADLINE_SENTIMENT_SYSTEM), user_prompt
 
 
 def build_news_freshness_prompt(headline: str, summary: str = "") -> Tuple[str, str]:
     """Build system and user prompt tuple for news freshness classification."""
-    user_prompt = f"Headline: {headline}\nSummary: {summary}\n\nClassification:"
-    return NEWS_FRESH_SYSTEM, user_prompt
+    body = f"Headline: {headline}\nSummary: {summary}"
+    user_prompt = f"{wrap_untrusted('untrusted_news', body)}\n\nClassification:"
+    return with_injection_guardrail(NEWS_FRESH_SYSTEM), user_prompt
 
 
 def build_pre_digest_prompt(content: str, content_type: str = "news") -> Tuple[str, str]:
     """Build prompt tuple for news or SEC pre-digestion."""
     system_prompt = SEC_DIGEST_SYSTEM if content_type == "sec" else NEWS_DIGEST_SYSTEM
-    user_prompt = f"Content to pre-digest:\n{content}"
-    return system_prompt, user_prompt
+    tag = "untrusted_sec_filings" if content_type == "sec" else "untrusted_news"
+    user_prompt = f"Content to pre-digest:\n{wrap_untrusted(tag, content, max_chars=16000)}"
+    return with_injection_guardrail(system_prompt), user_prompt
 
 
 def build_reflection_prompt(picks_data: List[dict]) -> Tuple[str, str]:
@@ -305,8 +308,8 @@ def build_reflection_prompt(picks_data: List[dict]) -> Tuple[str, str]:
         "Your task is to analyze today's picks and their performance outcomes to extract concrete lessons.\n"
         "Output a short reflection summary followed by a JSON block with keys: 'avoid_sectors', 'max_float', 'key_takeaways'."
     )
-    user_prompt = f"Picks Data:\n{picks_data}"
-    return system_prompt, user_prompt
+    user_prompt = f"Picks Data:\n{wrap_untrusted_json('untrusted_picks_data', picks_data)}"
+    return with_injection_guardrail(system_prompt), user_prompt
 
 
 DAILY_RUNDOWN_SYSTEM = """\

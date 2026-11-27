@@ -1,9 +1,10 @@
+import os
 import psycopg2
 from psycopg2.extras import RealDictCursor
 import json
 
 def test_check_jobs():
-    dsn = "postgres://journal:journal1@192.168.0.201:5432/trading_journal"
+    dsn = os.environ["DATABASE_URL"]
     conn = psycopg2.connect(dsn)
     try:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
