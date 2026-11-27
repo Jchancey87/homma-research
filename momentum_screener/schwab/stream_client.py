@@ -12,14 +12,13 @@ import httpx
 from collections import defaultdict
 import uuid
 
-# Try loading environment variables from .env file for standalone execution
+# Try loading environment variables from backend/.env first (authoritative), then fallback to root .env
 try:
     from dotenv import load_dotenv
+    _backend_env_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../backend/.env"))
+    if os.path.exists(_backend_env_path):
+        load_dotenv(_backend_env_path)
     load_dotenv()
-    if not os.getenv("SCHWAB_API_KEY"):
-        # Fallback to backend/.env relative to script location
-        env_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../backend/.env"))
-        load_dotenv(env_path)
 except ImportError:
     pass
 
@@ -237,18 +236,44 @@ class SchwabStreamer:
             return 7.0
 
     async def init_db(self):
-        dsn = os.getenv('DATABASE_URL', DATABASE_URL)
+        from urllib.parse import parse_qs, urlparse, urlsplit, urlunsplit
+
+        raw_dsn = os.getenv('DATABASE_URL', DATABASE_URL)
+        # Derive asyncpg ssl kwarg from DB_SSL_MODE or ?sslmode= before stripping query params
+        override = os.getenv("DB_SSL_MODE", "").strip().lower()
+        if override:
+            mode = override
+        else:
+            qs = parse_qs(urlparse(raw_dsn).query)
+            mode = (qs.get("sslmode", ["prefer"])[0] or "prefer").strip().lower()
+        if mode in ("disable", "false", "0", "off"):
+            ssl_arg = False
+        elif mode in ("allow", "prefer", "require", "verify-ca", "verify-full"):
+            ssl_arg = mode
+        else:
+            ssl_arg = "prefer"
+
+        dsn = raw_dsn
         # Convert postgresql:// to postgres:// for asyncpg if necessary
         if dsn.startswith("postgresql://"):
             dsn = dsn.replace("postgresql://", "postgres://", 1)
         # Remove query parameters from DSN for asyncpg compatibility
         if "?" in dsn:
             dsn = dsn.split("?")[0]
-            
-        logger.info(f"Connecting to database via asyncpg: {dsn}")
+
+        parts = urlsplit(dsn)
+        if parts.password:
+            host = parts.hostname or ""
+            port = f":{parts.port}" if parts.port else ""
+            user = parts.username or ""
+            redacted = urlunsplit((parts.scheme, f"{user}:***@{host}{port}", parts.path, parts.query, parts.fragment))
+        else:
+            redacted = dsn
+
+        logger.info("Connecting to database via asyncpg: %s (ssl=%s)", redacted, ssl_arg)
         self.db_pool = await asyncpg.create_pool(
             dsn=dsn,
-            ssl=False,
+            ssl=ssl_arg,
             min_size=1,
             max_size=5
         )
@@ -445,9 +470,8 @@ class SchwabStreamer:
             logger.error(f"Failed to fetch pump classifications: {e}")
                 
         # 2. Daily runners (top daily gainers from today)
-        today_str = datetime.now(pytz.timezone('US/Eastern')).strftime('%Y-%m-%d')
         async with self.db_pool.acquire() as conn:
-            rows = await conn.fetch("SELECT ticker FROM daily_gainers WHERE date = $1", today_str)
+            rows = await conn.fetch("SELECT ticker FROM daily_gainers WHERE date = $1", today_date)
             for r in rows:
                 candidates.add(r['ticker'])
                 
